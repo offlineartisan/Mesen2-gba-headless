@@ -89,3 +89,61 @@ Flags: `-std=c++17 -O3 -fno-rtti -DMESEN_HEADLESS -Wall`
   3. Hoisted flat 1D pixel loops (`uint32_t i = 0; i < PixelCount; i++`) with local non-aliasing pointers.
   4. `InitLookupTable()` optimization: initialize `_gbaAdjustColors` in constructor (eliminating wasted double table build on frame 1), skip palette fill in direct RGB555 mode, and precompute `linear[32]` + `adjR[32][32]` (cutting `std::pow` calls 3× with 0 ULP change).
 - **Bucket B (Rattle-only):** Proof-discharged bounds checks and machine-checked `u32x8` refinement theorems in `rattle_opt/`.
+
+## Step 4 & Step 5: Native C++17 Backport (`perf/gba-video-filter-fast-path`) & Multi-Target Verification
+
+- **Topic branch:** `perf/gba-video-filter-fast-path` (commit `0162459a`, off `upstream/main` `bcfdd2543d27da60145bff01ebfbafa0a97a94fc`).
+- **Touched files:** `Core/GBA/GbaDefaultVideoFilter.h`, `Core/GBA/GbaDefaultVideoFilter.cpp` (`+160 / -47` lines; `0` `rattle_opt/` files, `0` Rattle dependencies).
+- **Additional standalone Rattle theorem (`BlendTheorems.antt`):** `rgb555_fused_eq_spec` proves bit-exactness of the fused 10-op formula `0xFF000000 | hi | ((hi >> 5) & 0x00070707)` for all `p < 65536` (`0` axioms).
+- **Note:** Rattle proofs cover only the x86-64 Linux Rattle kernels in `rattle_opt/`, never the native C++ backport.
+
+### Two-Reference Parity & Multi-Target Verification Matrix
+
+| Gate / Target | Status | Method & Result |
+|---|---|---|
+| x86-64 Linux GCC 16.2.1 (`-std=c++17 -O3 -fno-rtti -DMESEN_HEADLESS -Wall`) | **Run — PASS** | `0/38400` diffs vs upstream & `libgba_video_rattle.so` (`base` & `opt`) across all 4 modes × 3 frames + 13 tail lengths; `0` diffs vs independent `ℤ` reference; `0` differing SHA-256 digests across all 7 oracle suites (incl. YIQ color options & mid-stream blend toggle). |
+| x86-64 Linux Clang 23.1.5 (`-std=c++17 -O3 -fno-rtti -DMESEN_HEADLESS -Wall`) | **Run — PASS** | `0/38400` diffs vs upstream & `libgba_video_rattle.so`; `0` differing SHA-256 digests across all 7 oracle suites. |
+| ASan + UBSan + LSan (`g++` & `clang++`, `-fsanitize=address,undefined`) | **Run — PASS** | `0` memory errors, `0` UB, `0` leaks on both compilers. |
+| Native planted-bug suite (4 mutations in `GbaDefaultVideoFilter.cpp`) | **Run — PASS (4/4 caught)** | (1) `0x00070707u → 0x00070703u`, (2) `0xFFFEFEFEu → 0xFFFEFEFCu`, (3) removing `_prevArgb` mid-stream rebuild, (4) `adjR` coeff `240 → 239` — all 4 broke oracle parity immediately. |
+| ARM64 Linux (`zig c++ -target aarch64-linux-musl -O3`, `qemu-aarch64-static`) | **Run (emulated, correctness only) — PASS** | `0` differing SHA-256 digests vs upstream under both default FP contraction and `-ffp-contract=off`; `0` diffs between default and `-ffp-contract=off`. No ARM speed claims from QEMU. |
+| WebAssembly (`zig c++ -target wasm32-wasi -O3 -fno-rtti -DMESEN_HEADLESS`) | **Compiled only — PASS** | `Core/GBA/GbaDefaultVideoFilter.cpp` compiles cleanly (`0` errors, `0` warnings; WASI `<thread>` stub supplied for upstream `Core/pch.h`). |
+| Real Apple Silicon / ARM hardware | **Not tested** | Verified ARM64 correctness via `zig c++` + `qemu-aarch64-static` only; no ARM timing claims. |
+
+### Final Quiet Pinned CPU-0 Multi-Arm Benchmark Table
+
+- **CPU:** AMD Ryzen 9 7900X3D 12-Core Processor (pinned `taskset -c 0`, 30 rounds × 200 frames after 100-frame warmup).
+- **Flags:** `-std=c++17 -O3 -fno-rtti -DMESEN_HEADLESS -Wall` (baseline x86-64 SSE2 auto-vec for C++; AVX2 `u32x8` for `rattle-opt` FFI).
+
+| Mode & Workload | `upstream-gcc` | `backport-gcc` | Speedup (GCC) | `upstream-clang` | `backport-clang` | Speedup (Clang) | `rattle-base` FFI | `rattle-opt` FFI (AVX2) | Backport Capture vs `rattle-opt` (GCC / Clang) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `default_blend_adjust` (DEFAULT) `[rand]` | 32.503 µs | **15.591 µs** | **2.08×** | 31.629 µs | **22.071 µs** | **1.43×** | 32.507 µs | 19.039 µs | **122% / 86%** |
+| `default_blend_adjust` (DEFAULT) `[coh80]` | 31.618 µs | **16.747 µs** | **1.89×** | 31.874 µs | **21.866 µs** | **1.46×** | 32.517 µs | 19.672 µs | **117% / 90%** |
+| `noblend_adjust` `[rand]` | 13.463 µs | **11.731 µs** | **1.15×** | 12.796 µs | **12.745 µs** | **1.00×** | 12.618 µs | 12.657 µs | **108% / 99%** |
+| `noblend_adjust` `[coh80]` | 14.449 µs | **14.067 µs** | **1.03×** | 14.268 µs | **14.111 µs** | **1.01×** | 14.149 µs | 14.029 µs | **100% / 99%** |
+| `blend_raw555` `[rand]` | 32.209 µs | **17.890 µs** | **1.80×** | 32.251 µs | **19.701 µs** | **1.64×** | 15.678 µs | 14.678 µs | **82% / 75%** |
+| `blend_raw555` `[coh80]` | 32.006 µs | **17.753 µs** | **1.80×** | 32.129 µs | **19.375 µs** | **1.66×** | 15.736 µs | 14.703 µs | **83% / 76%** |
+| `noblend_raw555` `[rand]` | 13.554 µs | **7.796 µs** | **1.74×** | 12.862 µs | **7.790 µs** | **1.65×** | 7.344 µs | 6.763 µs | **87% / 87%** |
+| `noblend_raw555` `[coh80]` | 14.381 µs | **7.542 µs** | **1.91×** | 14.158 µs | **8.264 µs** | **1.71×** | 7.362 µs | 6.751 µs | **90% / 82%** |
+| `init_plus_frame0_adj` (startup + frame 0) | 2372.2 µs | **757.9 µs** | **3.13×** | 2326.0 µs | **644.4 µs** | **3.61×** | — | — | — |
+
+*Gap attribution:* On `blend_raw555` and `noblend_raw555`, the remaining 13–25% gap vs `rattle-opt` is purely ISA width (upstream C++ default `-O3` targets baseline x86-64 SSE2 128-bit vs Rattle's AVX2 256-bit `ymm`). On `default_blend_adjust`, GCC `backport-gcc` exceeds `rattle-opt` (122% capture) because `memcpy(_prevFrame, ...)` avoids per-chunk scalar `prev_raw` stores in the gather loop.
+
+### Complete Cost Audit (`g++ 16.2.1 -O3 -fno-rtti -DMESEN_HEADLESS`)
+
+- **Linked code size (`size` on minimal linked oracle binary):**
+  - Baseline: `.text = 72,508 B`, `.data = 3,432 B`, `.bss = 64 B`, total `76,004 B`.
+  - Backport: `.text = 74,368 B` (`+1,860 B`), `.data = 3,432 B` (`+0 B`), `.bss = 64 B` (`+0 B`), total `77,864 B`.
+- **Runtime helpers (`nm -u` diff):** `0` new external runtime symbols.
+- **Stack frames (`-fstack-usage`):**
+  - `ApplyFilter`: `32 B → 48 B` (`+16 B`, WASM-safe).
+  - `InitLookupTable`: `304 B → 1,712 B` (`+1,408 B`, well under 2 KB target / 8 KB warn / 32 KB fail).
+  - `OnBeforeApplyFilter`: `240 B → 240 B` (`+0 B`).
+  - `GbaDefaultVideoFilter` ctor: `32 B → 32 B`; dtor: `32 B → 16 B`.
+- **Heap memory:** `+153,600 B` (`_prevArgb[38400]`, 150 KiB) per `GbaDefaultVideoFilter` instance.
+- **Maintenance:** `+160 / -47` lines across 2 files (`GbaDefaultVideoFilter.{h,cpp}`), 0 new build options, 0 arch-specific intrinsics.
+
+## Cleanroom `dsp_core` Candidates
+
+*(Math-only specification notes; zero copyleft code, identifiers, constants, or file references. Must be authored from scratch in a separate clean session.)*
+
+- **SWAR floor-average of packed unsigned 8-bit lanes in `u32`:** For any `a, b < 2^32`, `(((a ^ b) & 0xFEFEFEFE) >> 1) + (a & b)` equals per-byte `floor((a_k + b_k) / 2)`, never overflows `2^32`, is commutative, and is idempotent (`f(c, c) = c`). Standard textbook Hacker's Delight §2-5 SWAR average identity.

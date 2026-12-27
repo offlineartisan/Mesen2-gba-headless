@@ -263,7 +263,10 @@ int main(int argc, char** argv) {
 		printf("  %-26s m1=%s m2=%s\n", "midstream_toggle_blend", hm1, hm2);
 	}
 
-	if(!runBench) return 0;
+	if(!runBench) {
+		DestroyStubEmulator(emu);
+		return 0;
+	}
 
 	printf("\n=== PINNED BENCHMARK (median us/frame over 30 rounds x 200 frames, after warmup) ===\n");
 	constexpr int WARMUP_FRAMES = 100;

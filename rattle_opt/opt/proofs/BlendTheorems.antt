@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 from Prim.Native.Nat use suc, zero
 from Rattle.dsp_core.specs use U32_MOD
-from Rattle.gba_video_base.specs use blend_pixels_spec, conv5to8_spec
+from Rattle.gba_video_base.specs use blend_pixels_spec, conv5to8_spec, rgb555_to_argb_spec
 from RattleGenerated.Prelude use
     bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
-from native.Bits use bit_laws, digit_laws
+from native.Bits use bit_laws, bit_or_step, digit_laws
 from std.Path use refl
 
 -- Theorem 1: Bit-exact equivalence of (c << 3) | (c >> 2) and (c << 3) + (c >> 2) for 5-bit channels
@@ -27,3 +27,75 @@ blend_pixels_no_overflow a b ha hb =
     let hbound : (bit_and (bit_xor a b) 0xFFFEFEFE / 2) + bit_and a b < U32_MOD =
         grind (bit_laws, digit_laws) in
     omega hbound
+
+-- Helper: disjoint 8-bit channels pack identically via bit_or or arithmetic sum
+pack_argb_or_eq_add :
+    (r8 g8 b8 : ℕ) → r8 < 256 → g8 < 256 → b8 < 256
+    → bit_or (bit_or (bit_or 0xFF000000 (r8 * 65536 % U32_MOD)) (g8 * 256 % U32_MOD)) b8
+      ≡ 0xFF000000 + r8 * 65536 + g8 * 256 + b8
+pack_argb_or_eq_add r8 g8 b8 hr hg hb =
+    let s1 : bit_or 0xFF000000 (r8 * 65536 % U32_MOD) ≡ 0xFF000000 + r8 * 65536 = grind (bit_laws, digit_laws) in
+    let s2 : bit_or (0xFF000000 + r8 * 65536) (g8 * 256 % U32_MOD) ≡ 0xFF000000 + r8 * 65536 + g8 * 256 = grind (bit_laws, digit_laws) in
+    let s3 : bit_or (0xFF000000 + r8 * 65536 + g8 * 256) b8 ≡ 0xFF000000 + r8 * 65536 + g8 * 256 + b8 = grind (bit_laws, digit_laws) in
+    grind only (s1, s2, s3)
+
+bit_or_split_pow2 :
+    (k hx lx hy ly : ℕ) → lx < 2 ^ k → ly < 2 ^ k
+    → bit_or (hx * 2 ^ k + lx) (hy * 2 ^ k + ly) ≡ bit_or hx hy * 2 ^ k + bit_or lx ly
+bit_or_split_pow2 zero hx lx hy ly hlx hly = grind (bit_laws)
+bit_or_split_pow2 (suc k) hx lx hy ly hlx hly =
+    let ih = bit_or_split_pow2 k hx (lx / 2) hy (ly / 2) omega omega in
+    let s1 = bit_or_step (hx * 2 ^ suc k + lx) (hy * 2 ^ suc k + ly) in
+    let s2 = bit_or_step lx ly in
+    grind only (ih, s1, s2, hlx, hly)
+
+bit_or_split256 :
+    (hx lx hy ly : ℕ) → lx < 256 → ly < 256
+    → bit_or (hx * 256 + lx) (hy * 256 + ly) ≡ bit_or hx hy * 256 + bit_or lx ly
+bit_or_split256 hx lx hy ly hlx hly = bit_or_split_pow2 8 hx lx hy ly hlx hly
+
+-- Helper: fused channel packing over 5-bit components r, g, b < 32
+fused_rgb555_pack :
+    (r g b : ℕ) → r < 32 → g < 32 → b < 32
+    → let hi = bit_or (bit_or (r * 524288 % U32_MOD) (g * 2048 % U32_MOD)) (b * 8) in
+      bit_or (bit_or 0xFF000000 hi) (bit_and (hi / 32) 0x00070707)
+      ≡ 0xFF000000 + (r * 8 + r / 4) * 65536 + (g * 8 + g / 4) * 256 + (b * 8 + b / 4)
+fused_rgb555_pack r g b hr hg hb =
+    let h1 : bit_or (r * 524288 % U32_MOD) (g * 2048 % U32_MOD) ≡ r * 524288 + g * 2048 = grind (bit_laws, digit_laws) in
+    let hi_eq : bit_or (bit_or (r * 524288 % U32_MOD) (g * 2048 % U32_MOD)) (b * 8) ≡ r * 524288 + g * 2048 + b * 8 =
+        grind (bit_laws, digit_laws, h1) in
+    let lo_eq : bit_and ((r * 524288 + g * 2048 + b * 8) / 32) 0x00070707 ≡ (r / 4) * 65536 + (g / 4) * 256 + b / 4 =
+        grind (bit_laws, digit_laws) in
+    let h2 : bit_or 0xFF000000 (r * 524288 + g * 2048 + b * 8) ≡ 0xFF000000 + r * 524288 + g * 2048 + b * 8 =
+        grind (bit_laws, digit_laws) in
+    let s_b : bit_or (b * 8) (b / 4) ≡ b * 8 + b / 4 = grind (bit_laws, digit_laws) in
+    let s_g : bit_or (g * 8) (g / 4) ≡ g * 8 + g / 4 = grind (bit_laws, digit_laws) in
+    let s_r0 : bit_or (r * 8) (r / 4) ≡ r * 8 + r / 4 = grind (bit_laws, digit_laws) in
+    let s_r : bit_or (0xFF00 + r * 8) (r / 4) ≡ 0xFF00 + r * 8 + r / 4 =
+        grind only (bit_or_split256 0xFF (r * 8) 0 (r / 4) omega omega, s_r0, bit_laws) in
+    let step2 : bit_or ((0xFF00 + r * 8) * 256 + g * 8) ((r / 4) * 256 + g / 4)
+                ≡ (0xFF00 + r * 8 + r / 4) * 256 + (g * 8 + g / 4) =
+        grind only (bit_or_split256 (0xFF00 + r * 8) (g * 8) (r / 4) (g / 4) omega omega, s_r, s_g) in
+    let step3 : bit_or (((0xFF00 + r * 8) * 256 + g * 8) * 256 + b * 8) (((r / 4) * 256 + g / 4) * 256 + b / 4)
+                ≡ ((0xFF00 + r * 8 + r / 4) * 256 + (g * 8 + g / 4)) * 256 + (b * 8 + b / 4) =
+        grind only (bit_or_split256 ((0xFF00 + r * 8) * 256 + g * 8) (b * 8) ((r / 4) * 256 + g / 4) (b / 4) omega omega, step2, s_b) in
+    grind only (hi_eq, lo_eq, h2, step3)
+
+-- Theorem 5: Fused 10-op RGB555 -> ARGB8888 formula used in the C++ backport is bit-exact
+-- for all 16-bit inputs p < 65536 (including bit-15 set values).
+pub rgb555_fused_eq_spec :
+    (p : ℕ) → p < 65536
+    → let hi = bit_or (bit_or (bit_and p 0x001F * 524288 % U32_MOD) (bit_and p 0x03E0 * 64 % U32_MOD)) (bit_and p 0x7C00 / 128) in
+      bit_or (bit_or 0xFF000000 hi) (bit_and (hi / 32) 0x00070707) ≡ rgb555_to_argb_spec p
+rgb555_fused_eq_spec p hp =
+    let r = bit_and p 31 in
+    let g = bit_and (p / 32) 31 in
+    let b = bit_and (p / 1024) 31 in
+    let hr : r < 32 = grind (bit_laws, digit_laws) in
+    let hg : g < 32 = grind (bit_laws, digit_laws) in
+    let hb : b < 32 = grind (bit_laws, digit_laws) in
+    let eg : bit_and p 0x03E0 * 64 % U32_MOD ≡ g * 2048 % U32_MOD = grind (bit_laws, digit_laws) in
+    let eb : bit_and p 0x7C00 / 128 ≡ b * 8 = grind (bit_laws, digit_laws) in
+    let lhs = fused_rgb555_pack r g b hr hg hb in
+    let rhs = pack_argb_or_eq_add (conv5to8_spec r) (conv5to8_spec g) (conv5to8_spec b) omega omega omega in
+    grind only (eg, eb, lhs, rhs, hr, hg, hb)
