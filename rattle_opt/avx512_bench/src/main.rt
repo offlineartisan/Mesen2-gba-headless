@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![targets("x86_64-linux")]
+
+use gba_video_avx512::{
+    apply_filter_blend_raw_cached_avx512, apply_filter_raw_avx512, blend_pixels_slice_avx512,
+};
+use gba_video_base::{apply_filter_blend_raw_base, apply_filter_raw_base, rgb555_to_argb_base};
+use std::time::Instant;
+
+#[unconfined]
+fn median30(vals: &mut [u64; 30]) -> u64 {
+    let mut i: usize = 0;
+    while i < 30 {
+        let mut j: usize = i + 1;
+        while j < 30 {
+            if vals[j] < vals[i] {
+                let tmp = vals[i];
+                vals[i] = vals[j];
+                vals[j] = tmp;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    vals[15]
+}
+
+#[unconfined]
+fn fnv1a_u32(buf: &[u32]) -> u64 {
+    let mut h: u64 = 14695981039346656037_u64;
+    let mut i: usize = 0;
+    while i < buf.len() {
+        let v = buf[i];
+        h = (h ^ ((v & 0xFF) as u64)).wrapping_mul(1099511628211_u64);
+        h = (h ^ (((v >> 8) & 0xFF) as u64)).wrapping_mul(1099511628211_u64);
+        h = (h ^ (((v >> 16) & 0xFF) as u64)).wrapping_mul(1099511628211_u64);
+        h = (h ^ (((v >> 24) & 0xFF) as u64)).wrapping_mul(1099511628211_u64);
+        i += 1;
+    }
+    h
+}
+
+#[unconfined]
+fn init_frames(f0: &mut [u16], f1: &mut [u16], f2: &mut [u16])
+    requires { length f0.old ≡ 38400 }
+    requires { length f1.old ≡ 38400 }
+    requires { length f2.old ≡ 38400 }
+{
+    let mut i: usize = 0;
+    while i < 38400 {
+        if i < 32768 {
+            let bit15: u16 = if (i & 1) != 0 { 0x8000_u16 } else { 0_u16 };
+            f0[i] = (i as u16) | bit15;
+        } else {
+            f0[i] = (((i as u32).wrapping_mul(2654435761_u32)) >> 16) as u16;
+        }
+        i += 1;
+    }
+    let mut s: u64 = 0x9e3779b97f4a7c15_u64;
+    i = 0;
+    while i < 38400 {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        f1[i] = (s.wrapping_mul(2685821657736338717_u64) >> 48) as u16;
+        i += 1;
+    }
+    i = 0;
+    while i < 38400 {
+        if (i % 5) == 0 {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            f2[i] = (s.wrapping_mul(2685821657736338717_u64) >> 48) as u16;
+        } else {
+            f2[i] = f1[i];
+        }
+        i += 1;
+    }
+}
+
+#[unconfined]
+fn check_parity_len(
+    f0: &[u16],
+    f1: &[u16],
+    p_argb: &mut [u32],
+    p_raw: &mut [u16],
+    o5: &mut [u32],
+    ob: &mut [u32],
+) -> usize
+    requires { length f0.now ≡ length f1.now }
+    requires { length p_argb.old ≡ length f1.now }
+    requires { length p_raw.old ≡ length f1.now }
+    requires { length o5.old ≡ length f1.now }
+    requires { length ob.old ≡ length f1.now }
+{
+    let len = f1.len();
+    let mut k: usize = 0;
+    while k < len {
+        p_raw[k] = f0[k];
+        p_argb[k] = rgb555_to_argb_base(f0[k]);
+        k += 1;
+    }
+    let mut diffs: usize = 0;
+    apply_filter_raw_avx512(f1, o5);
+    apply_filter_raw_base(f1, ob, len);
+    k = 0;
+    while k < len {
+        if o5[k] != ob[k] { diffs = diffs.wrapping_add(1); }
+        k += 1;
+    }
+    apply_filter_blend_raw_cached_avx512(f1, p_argb, o5);
+    apply_filter_blend_raw_base(f1, p_raw, ob, len);
+    k = 0;
+    while k < len {
+        if o5[k] != ob[k] { diffs = diffs.wrapping_add(1); }
+        if p_argb[k] != rgb555_to_argb_base(f1[k]) { diffs = diffs.wrapping_add(1); }
+        k += 1;
+    }
+    diffs
+}
+
+#[unconfined]
+fn bench_raw(f0: &[u16], f1: &[u16], out: &mut [u32], sink: &mut u32) -> u64
+    requires { length f0.now ≡ 38400 }
+    requires { length f1.now ≡ 38400 }
+    requires { length out.old ≡ 38400 }
+{
+    let mut w: usize = 0;
+    while w < 100 {
+        if (w & 1) != 0 { apply_filter_raw_avx512(f1, out); }
+        else { apply_filter_raw_avx512(f0, out); }
+        *sink ^= out[w & 255];
+        w += 1;
+    }
+    let mut times: [u64; 30] = [0; 30];
+    let mut r: usize = 0;
+    while r < 30 {
+        let t0 = Instant::now();
+        let mut f: usize = 0;
+        while f < 200 {
+            if (f & 1) != 0 { apply_filter_raw_avx512(f1, out); }
+            else { apply_filter_raw_avx512(f0, out); }
+            *sink ^= out[f & 255];
+            f += 1;
+        }
+        let dt_u128 = t0.elapsed().as_nanos();
+        let dt: u64 = if dt_u128 < 18446744073709551615_u128 { dt_u128 as u64 } else { 18446744073709551615_u64 };
+        times[r] = dt / 200;
+        r += 1;
+    }
+    median30(&mut times)
+}
+
+#[unconfined]
+fn bench_blend_raw(f0: &[u16], f1: &[u16], prev_argb: &mut [u32], out: &mut [u32], sink: &mut u32) -> u64
+    requires { length f0.now ≡ 38400 }
+    requires { length f1.now ≡ 38400 }
+    requires { length prev_argb.old ≡ 38400 }
+    requires { length out.old ≡ 38400 }
+{
+    let mut w: usize = 0;
+    while w < 100 {
+        if (w & 1) != 0 { apply_filter_blend_raw_cached_avx512(f1, prev_argb, out); }
+        else { apply_filter_blend_raw_cached_avx512(f0, prev_argb, out); }
+        *sink ^= out[w & 255];
+        w += 1;
+    }
+    let mut times: [u64; 30] = [0; 30];
+    let mut r: usize = 0;
+    while r < 30 {
+        let t0 = Instant::now();
+        let mut f: usize = 0;
+        while f < 200 {
+            if (f & 1) != 0 { apply_filter_blend_raw_cached_avx512(f1, prev_argb, out); }
+            else { apply_filter_blend_raw_cached_avx512(f0, prev_argb, out); }
+            *sink ^= out[f & 255];
+            f += 1;
+        }
+        let dt_u128 = t0.elapsed().as_nanos();
+        let dt: u64 = if dt_u128 < 18446744073709551615_u128 { dt_u128 as u64 } else { 18446744073709551615_u64 };
+        times[r] = dt / 200;
+        r += 1;
+    }
+    median30(&mut times)
+}
+
+#[unconfined]
+fn bench_blend_slice(cur_argb: &[u32], prev_argb: &mut [u32], out: &mut [u32], sink: &mut u32) -> u64
+    requires { length cur_argb.now ≡ 38400 }
+    requires { length prev_argb.old ≡ 38400 }
+    requires { length out.old ≡ 38400 }
+{
+    let mut w: usize = 0;
+    while w < 100 {
+        blend_pixels_slice_avx512(prev_argb, cur_argb, out);
+        *sink ^= out[w & 255];
+        w += 1;
+    }
+    let mut times: [u64; 30] = [0; 30];
+    let mut r: usize = 0;
+    while r < 30 {
+        let t0 = Instant::now();
+        let mut f: usize = 0;
+        while f < 200 {
+            blend_pixels_slice_avx512(prev_argb, cur_argb, out);
+            *sink ^= out[f & 255];
+            f += 1;
+        }
+        let dt_u128 = t0.elapsed().as_nanos();
+        let dt: u64 = if dt_u128 < 18446744073709551615_u128 { dt_u128 as u64 } else { 18446744073709551615_u64 };
+        times[r] = dt / 200;
+        r += 1;
+    }
+    median30(&mut times)
+}
+
+#[unconfined]
+fn main() {
+    let mut f0 = vec![0_u16; 38400];
+    let mut f1 = vec![0_u16; 38400];
+    let mut f2 = vec![0_u16; 38400];
+    let mut out_512 = vec![0_u32; 38400];
+    let mut out_base = vec![0_u32; 38400];
+    let mut prev_argb = vec![0xFF00_0000_u32; 38400];
+    let mut prev_raw = vec![0_u16; 38400];
+
+    init_frames(&mut f0, &mut f1, &mut f2);
+
+    let tail_lens: [usize; 13] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 240, 38400];
+    let mut ti: usize = 0;
+    let mut diffs: usize = 0;
+    while ti < 13 {
+        let len = tail_lens[ti];
+        if len <= 38400 {
+            diffs = diffs.wrapping_add(check_parity_len(
+                &f0[0..len], &f1[0..len],
+                &mut prev_argb[0..len], &mut prev_raw[0..len],
+                &mut out_512[0..len], &mut out_base[0..len],
+            ));
+        }
+        ti += 1;
+    }
+
+    apply_filter_raw_avx512(&f0, &mut out_512);
+    let h_raw_f0 = fnv1a_u32(&out_512);
+    apply_filter_raw_avx512(&f1, &mut out_512);
+    let h_raw_f1 = fnv1a_u32(&out_512);
+
+    let mut i: usize = 0;
+    while i < 38400 { prev_argb[i] = 0xFF00_0000_u32; i += 1; }
+    apply_filter_blend_raw_cached_avx512(&f0, &mut prev_argb, &mut out_512);
+    let h_braw_f0 = fnv1a_u32(&out_512);
+    apply_filter_blend_raw_cached_avx512(&f1, &mut prev_argb, &mut out_512);
+    let h_braw_f1 = fnv1a_u32(&out_512);
+    apply_filter_blend_raw_cached_avx512(&f2, &mut prev_argb, &mut out_512);
+    let h_braw_f2 = fnv1a_u32(&out_512);
+
+    println!("PROVED_AVX512_PARITY diffs={}", diffs);
+    println!("FNV1A raw_f0={:016x} raw_f1={:016x} braw_f0={:016x} braw_f1={:016x} braw_f2={:016x}",
+        h_raw_f0, h_raw_f1, h_braw_f0, h_braw_f1, h_braw_f2);
+
+    let mut sink: u32 = 0;
+    let ns_raw = bench_raw(&f0, &f1, &mut out_512, &mut sink);
+    let ns_braw = bench_blend_raw(&f0, &f1, &mut prev_argb, &mut out_512, &mut sink);
+    apply_filter_raw_avx512(&f0, &mut out_base);
+    let ns_bslice = bench_blend_slice(&out_base, &mut prev_argb, &mut out_512, &mut sink);
+
+    println!("PROVED_AVX512_BENCH (median ns/frame, 30 rounds x 200 frames, sink={:08x}):", sink);
+    println!("  apply_filter_raw_avx512:              {} ns/frame ({}.{:03} us/frame)", ns_raw, ns_raw / 1000, ns_raw % 1000);
+    println!("  apply_filter_blend_raw_cached_avx512: {} ns/frame ({}.{:03} us/frame)", ns_braw, ns_braw / 1000, ns_braw % 1000);
+    println!("  blend_pixels_slice_avx512:            {} ns/frame ({}.{:03} us/frame)", ns_bslice, ns_bslice / 1000, ns_bslice % 1000);
+}

@@ -1,0 +1,221 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod BlendSliceAvx512 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssembly.Body use
+    AreValid, Argument, Implements, passed, shared_slice, unique_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved
+from RattleAssembly.Proofs.Filling use
+    IsFilled, fills, get_or-tabulated, is_tabulated, length-tabulated, tabulated, unfilled
+from RattleAssembly.Proofs.Lanes use lane-first, lane-joined
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, within
+from RattleAssembly.State use Registers, lane, r8, rax, rdi, rdx, rsi, size32
+use Rattle.gba_video_avx512.crate.assembly as assembly
+from Rattle.gba_video_avx512.crate.proofs.BitLemmas use blend_asm_eq, blend_spec_lt, ternlog_28, ternlog_c0
+from Rattle.gba_video_avx512.specs use blend_pixels_spec, blocks16, blocks32, singles
+from RattleGenerated.Prelude use bit_and, bit_xor
+from native.Bits use bit_laws
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (prev_old cur out : List ℕ) where
+  abbrev pub wanted_prev : ℕ → ℕ
+  wanted_prev i = get_or cur i 0
+
+  abbrev pub wanted_out : ℕ → ℕ
+  wanted_out i = blend_pixels_spec (get_or prev_old i 0) (get_or cur i 0)
+
+  abbrev pub arguments : List Argument
+  arguments = [
+      unique_slice (unsigned size32) prev_old,
+      shared_slice (unsigned size32) cur,
+      unique_slice (unsigned size32) out
+  ]
+
+  abbrev call : List Passed
+  call = passed arguments (tabulated (length cur) wanted_prev, (tabulated (length cur) wanted_out, tt))
+
+  record Progress (entry : Entry) (i : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi)
+        × (s.general rdx ≡ entry.general rdx)
+        × (s.general r8 ≡ entry.general r8)
+        × (s.general rsi ≡ length cur)
+        × (s.general rax ≡ i)
+        × i ≤ length cur
+    has_cur : (j : ℕ) → c 1 j ≡ get_or cur j 0
+    filled_prev : IsFilled i (λ j. get_or prev_old j 0) wanted_prev (c 0)
+    filled_out : IsFilled i (λ j. get_or out j 0) wanted_out (c 2)
+
+  mod _ (valid : AreValid arguments) (entry : Entry)
+      (bounds : (length prev_old ≡ length cur)
+        × (length out ≡ length cur)
+        × entry.general rdi + 4 * length prev_old < 2 ^ 64
+        × entry.general rdx + 4 * length cur < 2 ^ 64
+        × entry.general r8 + 4 * length out < 2 ^ 64) where
+    abbrev this : Job
+    this = job (assembly.blend_pixels_slice_avx512-body {𝓁}).code call none entry
+
+    by_singles : (left i : ℕ) (s : Registers) (c : Contents)
+        → length cur < i + left
+        → Progress entry i s c
+        → From this singles s c
+    by_singles zero i s c is_enough now = absurd (omega now.registers)
+    by_singles (suc left) i s c is_enough now =
+        let registers = now.registers in
+        run
+          (λ is_done. run (now.kept, tt,
+              (λ j is_in. now.filled_prev.below j grind_qf ∙ sym (get_or-tabulated (length cur) wanted_prev j grind_qf),
+                (λ j is_in. now.filled_out.below j grind_qf ∙ sym (get_or-tabulated (length cur) wanted_out j grind_qf),
+                  tt))),
+            λ has_more.
+              let fits : i < length cur = grind_qf in
+              within 0 i omega (
+                within 1 i omega (
+                  within 2 i omega (
+                    within 0 i omega (
+                      by_singles left (i + 1) _ _ omega (record {
+                        kept = now.kept;
+                        registers = omega;
+                        has_cur = now.has_cur;
+                        filled_prev = fills now.filled_prev λ k is_in.
+                            let first : i + k ≡ i = omega in
+                            let hcur : get_or cur i 0 < 2 ^ 32 = valid.1.0.1 i fits in
+                            rw (lane-first size32 k _ is_in, first, now.has_cur i) omega;
+                        filled_out = fills now.filled_out λ k is_in.
+                            let first : i + k ≡ i = omega in
+                            let hprv : get_or prev_old i 0 < 2 ^ 32 = valid.0.1 i omega in
+                            let hcur : get_or cur i 0 < 2 ^ 32 = valid.1.0.1 i fits in
+                            let hb = blend_asm_eq (get_or prev_old i 0) (get_or cur i 0) hprv hcur in
+                            rw (lane-first size32 k _ is_in, first, now.has_cur i, now.filled_prev.above i omega)
+                              (grind (hb, hprv, hcur, bit_laws));
+                      }))))))
+
+    by_blocks16 : (i : ℕ) (s : Registers) (c : Contents)
+        → ((k : ℕ) → k < 16 → lane size32 k (s.vector 21) ≡ 0xFFFEFEFE)
+        → Progress entry i s c
+        → From this blocks16 s c
+    by_blocks16 i s c c21 now =
+        let registers = now.registers in
+        run
+          (λ _. by_singles (suc (length cur)) i _ _ omega (record {
+            kept = now.kept; registers = now.registers; has_cur = now.has_cur;
+            filled_prev = now.filled_prev; filled_out = now.filled_out;
+          }),
+            λ has_more.
+              let fits : i + 16 ≤ length cur = grind_qf in
+              within 0 i omega (
+                within 1 i omega (
+                  within 2 i omega (
+                    within 0 i omega (
+                      by_singles (suc (length cur)) (i + 16) _ _ omega (record {
+                        kept = now.kept;
+                        registers = omega;
+                        has_cur = now.has_cur;
+                        filled_prev = fills now.filled_prev λ k is_in.
+                            let hcur : get_or cur (i + k) 0 < 2 ^ 32 = valid.1.0.1 (i + k) omega in
+                            simp (lane-joined, now.has_cur) omega;
+                        filled_out = fills now.filled_out λ k is_in.
+                            let hprv : get_or prev_old (i + k) 0 < 2 ^ 32 = valid.0.1 (i + k) omega in
+                            let hcur : get_or cur (i + k) 0 < 2 ^ 32 = valid.1.0.1 (i + k) omega in
+                            let hb = blend_asm_eq (get_or prev_old (i + k) 0) (get_or cur (i + k) 0) hprv hcur in
+                            simp (lane-joined, c21, now.has_cur, now.filled_prev.above (i + k) omega)
+                              (grind (ternlog_28, ternlog_c0, hb, hprv, hcur, bit_laws));
+                      }))))))
+
+    by_blocks32 : (left i : ℕ) (s : Registers) (c : Contents)
+        → length cur < i + left
+        → ((k : ℕ) → k < 16 → lane size32 k (s.vector 21) ≡ 0xFFFEFEFE)
+        → Progress entry i s c
+        → From this blocks32 s c
+    by_blocks32 zero i s c is_enough _ now = absurd (omega now.registers)
+    by_blocks32 (suc left) i s c is_enough c21 now =
+        let registers = now.registers in
+        run
+          (λ _. by_blocks16 i _ _ c21 (record {
+            kept = now.kept; registers = now.registers; has_cur = now.has_cur;
+            filled_prev = now.filled_prev; filled_out = now.filled_out;
+          }),
+            λ has_more.
+              let fits : i + 32 ≤ length cur = grind_qf in
+              let step : (i + 16) + 16 ≡ i + 32 = omega in
+              within 0 i omega (
+                within 1 i omega (
+                  within 0 (i + 16) omega (
+                    within 1 (i + 16) omega (
+                      within 2 i omega (
+                        within 2 (i + 16) omega (
+                          within 0 i omega (
+                            within 0 (i + 16) omega (
+                              by_blocks32 left (i + 32) _ _ omega c21 (record {
+                                kept = now.kept;
+                                registers = omega;
+                                has_cur = now.has_cur;
+                                filled_prev = rw (← step) (
+                                  fills (fills now.filled_prev λ k is_in.
+                                    let hcur : get_or cur (i + k) 0 < 2 ^ 32 = valid.1.0.1 (i + k) omega in
+                                    simp (lane-joined, now.has_cur) omega)
+                                  (λ k is_in.
+                                    let idx_eq : (i + 16) + k ≡ i + 16 + k = omega in
+                                    let hcur : get_or cur (i + 16 + k) 0 < 2 ^ 32 = valid.1.0.1 (i + 16 + k) omega in
+                                    simp (lane-joined, now.has_cur) (grind (idx_eq, hcur))));
+                                filled_out = rw (← step) (
+                                  fills (fills now.filled_out λ k is_in.
+                                    let hprv : get_or prev_old (i + k) 0 < 2 ^ 32 = valid.0.1 (i + k) omega in
+                                    let hcur : get_or cur (i + k) 0 < 2 ^ 32 = valid.1.0.1 (i + k) omega in
+                                    let hb = blend_asm_eq (get_or prev_old (i + k) 0) (get_or cur (i + k) 0) hprv hcur in
+                                    simp (lane-joined, c21, now.has_cur, now.filled_prev.above (i + k) omega)
+                                      (grind (ternlog_28, ternlog_c0, hb, hprv, hcur, bit_laws)))
+                                  (λ k is_in.
+                                    let idx_eq : (i + 16) + k ≡ i + 16 + k = omega in
+                                    let hprv : get_or prev_old (i + 16 + k) 0 < 2 ^ 32 = valid.0.1 (i + 16 + k) omega in
+                                    let hcur : get_or cur (i + 16 + k) 0 < 2 ^ 32 = valid.1.0.1 (i + 16 + k) omega in
+                                    let hb = blend_asm_eq (get_or prev_old (i + 16 + k) 0) (get_or cur (i + 16 + k) 0) hprv hcur in
+                                    simp (lane-joined, c21, now.has_cur, now.filled_prev.above (i + 16 + k) omega)
+                                      (grind (idx_eq, ternlog_28, ternlog_c0, hb, hprv, hcur, bit_laws))));
+                              }))))))))))
+
+  pub implements :
+      AreValid arguments
+      → (length prev_old ≡ length cur) × (length out ≡ length cur)
+      → Implements (assembly.blend_pixels_slice_avx512-body {𝓁}) arguments none
+          λ _ left.
+            ((i : ℕ) → i < length cur → get_or left.1.0 i 0 ≡ wanted_out i)
+            × ((i : ℕ) → i < length cur → get_or left.0 i 0 ≡ wanted_prev i)
+  implements valid same_lens = record {
+    result = tt;
+    left = (tabulated (length cur) wanted_prev, (tabulated (length cur) wanted_out, tt));
+    is_valid =
+        (tt,
+          ((rw (sym same_lens.0) (length-tabulated _ _),
+            λ i is_in.
+              let lt_c : i < length cur = rw (sym same_lens.0) is_in in
+              rw (get_or-tabulated _ wanted_prev i lt_c) (valid.1.0.1 i lt_c)),
+          ((rw (sym same_lens.1) (length-tabulated _ _),
+            λ i is_in.
+              let lt_c : i < length cur = rw (sym same_lens.1) is_in in
+              let hprv : get_or prev_old i 0 < 2 ^ 32 = valid.0.1 i (rw same_lens.0 lt_c) in
+              let hcur : get_or cur i 0 < 2 ^ 32 = valid.1.0.1 i lt_c in
+              rw (get_or-tabulated _ wanted_out i lt_c) (blend_spec_lt (get_or prev_old i 0) (get_or cur i 0) hprv hcur)),
+          tt)));
+    is_allowed = (get_or-tabulated _ wanted_out, get_or-tabulated _ wanted_prev);
+    is_only = λ _ others fit each.
+        let sp = is_tabulated _ wanted_prev others.0 (fit.1.0.0 ∙ same_lens.0) each.1 in
+        let so = is_tabulated _ wanted_out others.1.0 (fit.1.1.0.0 ∙ same_lens.1) each.0 in
+        (refl, λ i. (sp i, (so i, tt)));
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        by_blocks32 valid entry omega (suc (length cur)) 0 _ _ omega
+          (λ k is_in. simp lane-joined omega)
+          (record {
+            kept = refl;
+            registers = omega;
+            has_cur = λ _. refl;
+            filled_prev = unfilled;
+            filled_out = unfilled;
+          });
+  }

@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.gba_video_avx512.crate.given use
+    apply_filter_blend_raw_cached_avx512-given, apply_filter_raw_avx512-given,
+    blend_pixels_slice_avx512-given
+from Rattle.gba_video_avx512.specs use blend_pixels_spec, rgb555_to_argb_spec
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub apply_filter_raw_avx512 {𝓁} : apply_filter_raw_avx512-given {𝓁, _}
+apply_filter_raw_avx512 = record {
+  loop-i = λ now.
+      (now.out.new ≡ now.args.out.new)
+      × (length now.out.old ≡ length now.args.out.old)
+      × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ rgb555_to_argb_spec (get_or now.args.ppu.now k 0));
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub apply_filter_blend_raw_cached_avx512 {𝓁} : apply_filter_blend_raw_cached_avx512-given {𝓁, _}
+apply_filter_blend_raw_cached_avx512 = record {
+  loop-i = λ now.
+      (now.out.new ≡ now.args.out.new)
+      × (now.prev_argb.new ≡ now.args.prev_argb.new)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (length now.prev_argb.old ≡ length now.args.prev_argb.old)
+      × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ blend_pixels_spec (get_or now.args.prev_argb.old k 0) (rgb555_to_argb_spec (get_or now.args.ppu.now k 0)))
+      × ((k : ℕ) → k < now.i → get_or now.prev_argb.old k 0 ≡ rgb555_to_argb_spec (get_or now.args.ppu.now k 0))
+      × ((k : ℕ) → now.i ≤ k → get_or now.prev_argb.old k 0 ≡ get_or now.args.prev_argb.old k 0);
+  loop-i-measure = λ now. now.len - now.i;
+}
+
+abbrev pub blend_pixels_slice_avx512 {𝓁} : blend_pixels_slice_avx512-given {𝓁, _}
+blend_pixels_slice_avx512 = record {
+  loop-i = λ now.
+      (now.out.new ≡ now.args.out.new)
+      × (now.prev_argb.new ≡ now.args.prev_argb.new)
+      × (length now.out.old ≡ length now.args.out.old)
+      × (length now.prev_argb.old ≡ length now.args.prev_argb.old)
+      × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ blend_pixels_spec (get_or now.args.prev_argb.old k 0) (get_or now.args.cur_argb.now k 0))
+      × ((k : ℕ) → k < now.i → get_or now.prev_argb.old k 0 ≡ get_or now.args.cur_argb.now k 0)
+      × ((k : ℕ) → now.i ≤ k → get_or now.prev_argb.old k 0 ≡ get_or now.args.prev_argb.old k 0);
+  loop-i-measure = λ now. now.len - now.i;
+}

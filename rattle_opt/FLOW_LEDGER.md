@@ -147,3 +147,36 @@ Flags: `-std=c++17 -O3 -fno-rtti -DMESEN_HEADLESS -Wall`
 *(Math-only specification notes; zero copyleft code, identifiers, constants, or file references. Must be authored from scratch in a separate clean session.)*
 
 - **SWAR floor-average of packed unsigned 8-bit lanes in `u32`:** For any `a, b < 2^32`, `(((a ^ b) & 0xFEFEFEFE) >> 1) + (a & b)` equals per-byte `floor((a_k + b_k) / 2)`, never overflows `2^32`, is commutative, and is idempotent (`f(c, c) = c`). Standard textbook Hacker's Delight §2-5 SWAR average identity.
+
+---
+
+## Step 6: Hardware Performance Floor Study (Zen 4 Roofline, Proved AVX-512 `asm fn`, Runtime-Dispatched Floor Branch)
+
+Full derivations, roofline tables, and per-compiler breakdown are recorded in [`PERF_FLOOR.md`](PERF_FLOOR.md) and reproduced by [`scripts/check_floor.sh`](scripts/check_floor.sh).
+
+### Zen 4 Roofline Highlights (`taskset -c 0`, Ryzen 9 7900X3D)
+
+- **L2 (`512 KiB`, private `1024 KiB` cache):** Read `150.02 GB/s` (`155.99` Clang), Write `144.73 GB/s`, Copy **`152.71 GB/s`** (`154.85` Clang).
+- **128 KiB random 32-bit gather (38,400 px):** Pure 8× gather `10.235 µs` (`1.32 cyc/px`) `rand` / `12.558 µs` (`1.62 cyc/px`) `coh80`; with 150 KiB store `13.075 µs` (Clang `12.357 µs`) `rand` / `13.970–14.104 µs` `coh80`. Because `128 KiB = 4 × 32 KiB L1d`, ~75% of uniform random lookups miss L1d and saturate Zen 4's `32 B/cycle` L2→L1d fill bus (`1.50 cyc/px`).
+- **LUT-free arithmetic ruled out for Regime A:** AVX-512 `float` deg-5 per-pixel Ares gamma took `20.98–24.68 µs` *and* had `4/32,768` byte diffs (exact `double` ~`40 µs`), proving the 128 KiB L2 gather bus is the true worst-case Regime A floor and temporal-coherence skip (`_mm512_mask_i32gather_epi32` + `diff == 0`) is the only Regime A way to break below it.
+
+### Proved Rattle AVX-512 `asm fn` Crate (`//avx512:gba_video_avx512`, `//avx512_bench:gba_avx512_bench`)
+
+- **Proof verdict:** `#![total]`, `proved = True`, `processor = "x86-64-v4+vbmi2+vnni+vpopcntdq"`, `0` axioms, `0` duplicates of `dsp_core`, `SPDX-License-Identifier: GPL-3.0-only`.
+- **Proved 2× unrolled 32 px/iter kernels (integer-domain `vpternlogd` `0xEA`/`0x28`/`0xC0`, `0` `ud2` in `objdump -d`):**
+  - `apply_filter_raw_avx512`: **`3.316 µs/frame`** (vs `13.55–16.30 µs` upstream, `6.90 µs` Rattle AVX2).
+  - `apply_filter_blend_raw_cached_avx512`: **`5.508 µs/frame`** (vs `32.2–35.7 µs` upstream, `14.87 µs` Rattle AVX2).
+  - `blend_pixels_slice_avx512`: **`3.875 µs/frame`** (quiet runs `3.216–3.460 µs/frame`).
+- **Verdict parity & planted bugs:** `gba_avx512_bench` reported `PROVED_AVX512_PARITY diffs=0`; 2/2 AVX-512 planted bugs (`0xEA → 0xEB` in `apply_filter_raw_avx512`, `0xFFFEFEFE → 0xFFFEFEFC` in `apply_filter_blend_raw_cached_avx512`) were **REFUSED** by `bazel test //avx512:gba_video_avx512_test`.
+
+### Clean Native C++17 Floor Branch (`perf/gba-video-filter-fast-path-floor` @ `13d5f6ad`)
+
+- **Branch isolation:** Branched off untouched `perf/gba-video-filter-fast-path` (`0162459a`). Modifies only `Core/GBA/GbaDefaultVideoFilter.cpp` (`+630 / -50` vs PR #1; `Core/GBA/GbaDefaultVideoFilter.h` unchanged vs PR #1; zero `rattle_opt/` files; zero global compiler-flag changes).
+- **Optimizations:** Runtime `__builtin_cpu_supports` + `__attribute__((__target__(...)))` 3-tier dispatch (`Scalar` / `AVX2+FMA` / `AVX-512 F+BW+VL`):
+  1. 16-bit lane `noblend_raw555` (`vpermt2w` + `vpternlogd`, 64 px/iter AVX-512): **`2.19–2.22 µs`** (**92–94%** of HW floor, **6×–10×** faster than upstream).
+  2. Cached `_prevArgb` + `~vpavgb(~a, ~b)` `blend_raw555` (lossless `ReconstructPrevFrameFromDirectArgb` on mid-stream `direct→LUT` switch): **`3.52–3.85 µs`** (**91–100%** of L2 Copy BW floor, **8.4×–11.3×** faster than upstream).
+  3. Fused `_prevFrame` + `diff == 0` skip + `_mm512_mask_i32gather_epi32` `default_blend_adjust`: **`15.0 µs`** `rand` (`87%` of floor), **`12.6–13.8 µs`** `coh80` (`90–99%`), **`4.66–4.68 µs`** `tile90` (**6.8×–7.3×** faster than upstream).
+  4. Exhaustive bit-exact (`0/32,768` diffs, `39×` margin below `7.007e-6` rounding boundary) degree-9 Chebyshev `double` Estrin `InitLookupTable` with register-only `vpermt2pd`: **`55.4–57.3 µs`** `init_plus_frame0_adj` (`32.0 µs` standalone — **42×** faster than upstream, **12×–13.7×** faster than PR #1).
+- **Verification (`scripts/check_floor.sh --bench`, `exit 0`):**
+  - 7-suite oracle parity `0` diffs across all 3 SIMD tiers (`scalar`, `avx2`, `avx512`) on GCC 16.2.1 & Clang 23.1.5 + Direct FFI parity `0/38,400`.
+  - 6/6 native planted bugs caught; ASan + UBSan + LSan clean (GCC & Clang); max stack `2,048 B` (`ApplyFilter` `80 B`, AVX-512 hot loops `8–64 B`); linked `.text` `+21,499 B` vs upstream; ARM64 QEMU `0` diffs (`default` & `-ffp-contract=off`, correctness only); WASM32-WASI compiled cleanly with `-Wall -Werror`.

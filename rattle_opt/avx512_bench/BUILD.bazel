@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-only
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "gba_avx512_bench",
+    o3 = True,
+    processor = "x86-64-v4+vbmi2+vnni+vpopcntdq",
+    whole_program = True,
+    deps = [
+        "//avx512:gba_video_avx512",
+        "//base:gba_video_base",
+        "@rattle//library/std",
+    ],
+)

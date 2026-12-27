@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from Prim.Native.Nat use ℕ, ◌<◌
+pub from Rattle.gba_video_base.specs use blend_pixels_spec, conv5to8_spec, rgb555_to_argb_spec
+from native.List use get_or, length
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub at : List ℕ → (index : ℕ) → ℕ
+at all i = get_or all i 0
+
+abbrev pub IsRawArgb : (ppu out : List ℕ) → Type 0
+IsRawArgb ppu out = (i : ℕ) → i < length ppu → at out i ≡ rgb555_to_argb_spec (at ppu i)
+
+abbrev pub IsBlendRawCached : (ppu prev_old prev_new out : List ℕ) → Type 0
+IsBlendRawCached ppu prev_old prev_new out =
+    ((i : ℕ) → i < length ppu → at out i ≡ blend_pixels_spec (at prev_old i) (rgb555_to_argb_spec (at ppu i)))
+    × ((i : ℕ) → i < length ppu → at prev_new i ≡ rgb555_to_argb_spec (at ppu i))
+
+abbrev pub IsBlendSlice : (prev_old cur prev_new out : List ℕ) → Type 0
+IsBlendSlice prev_old cur prev_new out =
+    ((i : ℕ) → i < length cur → at out i ≡ blend_pixels_spec (at prev_old i) (at cur i))
+    × ((i : ℕ) → i < length cur → at prev_new i ≡ at cur i)
+
+abbrev pub blocks32 : ℕ
+blocks32 = 0
+
+abbrev pub blocks16 : ℕ
+blocks16 = 1
+
+abbrev pub singles : ℕ
+singles = 2
+
+abbrev pub finish : ℕ
+finish = 3

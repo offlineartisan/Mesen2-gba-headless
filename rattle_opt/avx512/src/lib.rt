@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![total]
+#![targets("x86_64-linux")]
+
+use gba_video_base::{blend_pixels_base, rgb555_to_argb_base};
+
+ghost { from Rattle.gba_video_avx512.specs use blocks16, blocks32, finish, singles };
+ghost {
+    from RattleAssembly.Mnemonics use
+        add, and, at, cmp, imm, inc, indexed, ja, jae, jmp, label, lea, machine_code, mov, movzx,
+        or, r10d, r11d, r8, r8d, r9d, rax, rcx, rdi, rdx, ret, rsi, shl, shr,
+        vmovdqa32, vmovdqu32, vpaddd, vpbroadcastd, vpmovzxwd, vpslld, vpsrld, vpternlogd,
+        vzeroupper, word, xor,
+        zmm0, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, zmm7,
+        zmm8, zmm9, zmm10, zmm11, zmm12, zmm13,
+        zmm16, zmm17, zmm18, zmm19, zmm20, zmm21
+};
+
+/// Verified AVX-512 `asm fn`: 2x unrolled 32-pixel/iter RGB555 -> ARGB8888 conversion
+/// using `vpmovzxwd` + 8-instruction integer-domain `vpternlogd` (`0xEA`) expansion (zero FP domain crossings!).
+#[total]
+pub asm fn apply_filter_raw_avx512(ppu: &[u16], out: &mut [u32])
+    requires { length ppu.now ≡ length out.old }
+    ensures { specs.IsRawArgb ppu.now out.new }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" {
+        machine_code [
+            -- zmm16=mB(0xF8), zmm17=mA(0xFF000000), zmm18=mR(0x00F80000), zmm19=mG(0x0000F800), zmm20=mL(0x00070707)
+            mov r8d (imm 0x000000F8),
+            vpbroadcastd zmm16 r8d,
+            mov r8d (imm 0xFF000000),
+            vpbroadcastd zmm17 r8d,
+            mov r8d (imm 0x00F80000),
+            vpbroadcastd zmm18 r8d,
+            mov r8d (imm 0x0000F800),
+            vpbroadcastd zmm19 r8d,
+            mov r8d (imm 0x00070707),
+            vpbroadcastd zmm20 r8d,
+            mov rax (imm 0),
+
+            label blocks32,
+            lea r8 (at rax 32),
+            cmp r8 rsi,
+            ja blocks16,
+
+            vpmovzxwd zmm0 (indexed rdi rax 2 0),
+            vpmovzxwd zmm4 (indexed rdi rax 2 32),
+
+            vpsrld zmm3 zmm0 7,
+            vpsrld zmm7 zmm4 7,
+            vpslld zmm1 zmm0 19,
+            vpslld zmm5 zmm4 19,
+            vpslld zmm2 zmm0 6,
+            vpslld zmm6 zmm4 6,
+
+            vpternlogd zmm3 zmm16 zmm17 0xEA,   -- s1 = (t3 & 0xF8) | 0xFF000000
+            vpternlogd zmm7 zmm16 zmm17 0xEA,
+            vpternlogd zmm1 zmm18 zmm3 0xEA,    -- s2 = (t1 & 0x00F80000) | s1
+            vpternlogd zmm5 zmm18 zmm7 0xEA,
+            vpternlogd zmm2 zmm19 zmm1 0xEA,    -- hi = (t2 & 0x0000F800) | s2
+            vpternlogd zmm6 zmm19 zmm5 0xEA,
+
+            vpsrld zmm3 zmm2 5,                 -- lo = hi >> 5
+            vpsrld zmm7 zmm6 5,
+            vpternlogd zmm3 zmm20 zmm2 0xEA,    -- res = (lo & 0x00070707) | hi
+            vpternlogd zmm7 zmm20 zmm6 0xEA,
+
+            vmovdqu32 (indexed rdx rax 4 0) zmm3,
+            vmovdqu32 (indexed rdx rax 4 64) zmm7,
+
+            mov rax r8,
+            jmp blocks32,
+
+            label blocks16,
+            lea r8 (at rax 16),
+            cmp r8 rsi,
+            ja singles,
+
+            vpmovzxwd zmm0 (indexed rdi rax 2 0),
+            vpsrld zmm3 zmm0 7,
+            vpslld zmm1 zmm0 19,
+            vpslld zmm2 zmm0 6,
+            vpternlogd zmm3 zmm16 zmm17 0xEA,
+            vpternlogd zmm1 zmm18 zmm3 0xEA,
+            vpternlogd zmm2 zmm19 zmm1 0xEA,
+            vpsrld zmm3 zmm2 5,
+            vpternlogd zmm3 zmm20 zmm2 0xEA,
+            vmovdqu32 (indexed rdx rax 4 0) zmm3,
+            mov rax r8,
+
+            label singles,
+            cmp rax rsi,
+            jae finish,
+            movzx r9d (word (indexed rdi rax 2 0)),
+            mov r10d r9d,
+            and r10d (imm 0x001F),
+            shl r10d 19,
+            mov r11d r9d,
+            and r11d (imm 0x03E0),
+            shl r11d 6,
+            or r10d r11d,
+            and r9d (imm 0x7C00),
+            shr r9d 7,
+            or r10d r9d,
+            mov r11d r10d,
+            shr r11d 5,
+            and r11d (imm 0x00070707),
+            or r10d (imm 0xFF000000),
+            or r10d r11d,
+            mov (indexed rdx rax 4 0) r10d,
+            inc rax,
+            jmp singles,
+
+            label finish,
+            vzeroupper,
+            ret
+        ]
+    }
+{
+    let len = ppu.len();
+    let mut i: usize = 0;
+    while i < len {
+        out[i] = rgb555_to_argb_base(ppu[i]);
+        i += 1;
+    }
+}
+
+/// Verified AVX-512 `asm fn`: 2x unrolled 32-pixel/iter RGB555 -> ARGB8888 + cached ARGB frame blend,
+/// using integer-domain `vpternlogd` (`0xEA`, `0x28`, `0xC0`) with zero FP-domain crossings.
+#[total]
+pub asm fn apply_filter_blend_raw_cached_avx512(
+    ppu: &[u16],
+    prev_argb: &mut [u32],
+    out: &mut [u32],
+)
+    requires { length ppu.now ≡ length prev_argb.old }
+    requires { length ppu.now ≡ length out.old }
+    ensures { specs.IsBlendRawCached ppu.now prev_argb.old prev_argb.new out.new }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" {
+        machine_code [
+            mov r10d (imm 0x000000F8),
+            vpbroadcastd zmm16 r10d,
+            mov r10d (imm 0xFF000000),
+            vpbroadcastd zmm17 r10d,
+            mov r10d (imm 0x00F80000),
+            vpbroadcastd zmm18 r10d,
+            mov r10d (imm 0x0000F800),
+            vpbroadcastd zmm19 r10d,
+            mov r10d (imm 0x00070707),
+            vpbroadcastd zmm20 r10d,
+            mov r10d (imm 0xFFFEFEFE),
+            vpbroadcastd zmm21 r10d,
+            mov rax (imm 0),
+
+            label blocks32,
+            lea rcx (at rax 32),
+            cmp rcx rsi,
+            ja blocks16,
+
+            vpmovzxwd zmm0 (indexed rdi rax 2 0),
+            vpmovzxwd zmm4 (indexed rdi rax 2 32),
+            vmovdqu32 zmm8 (indexed rdx rax 4 0),
+            vmovdqu32 zmm11 (indexed rdx rax 4 64),
+
+            vpsrld zmm3 zmm0 7,
+            vpsrld zmm7 zmm4 7,
+            vpslld zmm1 zmm0 19,
+            vpslld zmm5 zmm4 19,
+            vpslld zmm2 zmm0 6,
+            vpslld zmm6 zmm4 6,
+
+            vpternlogd zmm3 zmm16 zmm17 0xEA,
+            vpternlogd zmm7 zmm16 zmm17 0xEA,
+            vpternlogd zmm1 zmm18 zmm3 0xEA,
+            vpternlogd zmm5 zmm18 zmm7 0xEA,
+            vpternlogd zmm2 zmm19 zmm1 0xEA,
+            vpternlogd zmm6 zmm19 zmm5 0xEA,
+
+            vpsrld zmm3 zmm2 5,
+            vpsrld zmm7 zmm6 5,
+            vpternlogd zmm3 zmm20 zmm2 0xEA,
+            vpternlogd zmm7 zmm20 zmm6 0xEA,
+
+            -- Integer-domain SWAR blend:
+            -- zmm9 = (prev ^ cur) & 0xFFFEFEFE = vpternlogd(prev, cur, 0xFFFEFEFE, 0x28)
+            -- zmm8 = prev & cur = vpternlogd(prev, cur, cur, 0xC0)
+            vmovdqa32 zmm9 zmm8,
+            vmovdqa32 zmm12 zmm11,
+            vpternlogd zmm9 zmm3 zmm21 0x28,
+            vpternlogd zmm12 zmm7 zmm21 0x28,
+            vpsrld zmm9 zmm9 1,
+            vpsrld zmm12 zmm12 1,
+            vpternlogd zmm8 zmm3 zmm3 0xC0,
+            vpternlogd zmm11 zmm7 zmm7 0xC0,
+            vpaddd zmm9 zmm9 zmm8,
+            vpaddd zmm12 zmm12 zmm11,
+
+            vmovdqu32 (indexed r8 rax 4 0) zmm9,
+            vmovdqu32 (indexed r8 rax 4 64) zmm12,
+            vmovdqu32 (indexed rdx rax 4 0) zmm3,
+            vmovdqu32 (indexed rdx rax 4 64) zmm7,
+
+            mov rax rcx,
+            jmp blocks32,
+
+            label blocks16,
+            lea rcx (at rax 16),
+            cmp rcx rsi,
+            ja singles,
+
+            vpmovzxwd zmm0 (indexed rdi rax 2 0),
+            vmovdqu32 zmm8 (indexed rdx rax 4 0),
+            vpsrld zmm3 zmm0 7,
+            vpslld zmm1 zmm0 19,
+            vpslld zmm2 zmm0 6,
+            vpternlogd zmm3 zmm16 zmm17 0xEA,
+            vpternlogd zmm1 zmm18 zmm3 0xEA,
+            vpternlogd zmm2 zmm19 zmm1 0xEA,
+            vpsrld zmm3 zmm2 5,
+            vpternlogd zmm3 zmm20 zmm2 0xEA,
+
+            vmovdqa32 zmm9 zmm8,
+            vpternlogd zmm9 zmm3 zmm21 0x28,
+            vpsrld zmm9 zmm9 1,
+            vpternlogd zmm8 zmm3 zmm3 0xC0,
+            vpaddd zmm9 zmm9 zmm8,
+
+            vmovdqu32 (indexed r8 rax 4 0) zmm9,
+            vmovdqu32 (indexed rdx rax 4 0) zmm3,
+            mov rax rcx,
+
+            label singles,
+            cmp rax rsi,
+            jae finish,
+            movzx r9d (word (indexed rdi rax 2 0)),
+            mov r10d r9d,
+            and r10d (imm 0x001F),
+            shl r10d 19,
+            mov r11d r9d,
+            and r11d (imm 0x03E0),
+            shl r11d 6,
+            or r10d r11d,
+            and r9d (imm 0x7C00),
+            shr r9d 7,
+            or r10d r9d,
+            mov r11d r10d,
+            shr r11d 5,
+            and r11d (imm 0x00070707),
+            or r10d (imm 0xFF000000),
+            or r10d r11d,
+            mov r9d (indexed rdx rax 4 0),
+            mov r11d r9d,
+            xor r11d r10d,
+            and r11d (imm 0xFFFEFEFE),
+            shr r11d 1,
+            and r9d r10d,
+            add r11d r9d,
+            mov (indexed r8 rax 4 0) r11d,
+            mov (indexed rdx rax 4 0) r10d,
+            inc rax,
+            jmp singles,
+
+            label finish,
+            vzeroupper,
+            ret
+        ]
+    }
+{
+    let len = ppu.len();
+    let mut i: usize = 0;
+    while i < len {
+        let cur = rgb555_to_argb_base(ppu[i]);
+        out[i] = blend_pixels_base(prev_argb[i], cur);
+        prev_argb[i] = cur;
+        i += 1;
+    }
+}
+
+/// Verified AVX-512 `asm fn`: 2x unrolled 32-pixel/iter SWAR 50/50 ARGB blend + prev update,
+/// using integer-domain `vpternlogd` (`0x28`, `0xC0`) with zero FP-domain crossings.
+#[total]
+pub asm fn blend_pixels_slice_avx512(
+    prev_argb: &mut [u32],
+    cur_argb: &[u32],
+    out: &mut [u32],
+)
+    requires { length prev_argb.old ≡ length cur_argb.now }
+    requires { length out.old ≡ length cur_argb.now }
+    ensures { specs.IsBlendSlice prev_argb.old cur_argb.now prev_argb.new out.new }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" {
+        machine_code [
+            mov r10d (imm 0xFFFEFEFE),
+            vpbroadcastd zmm21 r10d,
+            mov rax (imm 0),
+
+            label blocks32,
+            lea rcx (at rax 32),
+            cmp rcx rsi,
+            ja blocks16,
+
+            vmovdqu32 zmm0 (indexed rdi rax 4 0),
+            vmovdqu32 zmm1 (indexed rdx rax 4 0),
+            vmovdqu32 zmm4 (indexed rdi rax 4 64),
+            vmovdqu32 zmm5 (indexed rdx rax 4 64),
+
+            vmovdqa32 zmm2 zmm0,
+            vmovdqa32 zmm6 zmm4,
+            vpternlogd zmm2 zmm1 zmm21 0x28,
+            vpternlogd zmm6 zmm5 zmm21 0x28,
+            vpsrld zmm2 zmm2 1,
+            vpsrld zmm6 zmm6 1,
+            vpternlogd zmm0 zmm1 zmm1 0xC0,
+            vpternlogd zmm4 zmm5 zmm5 0xC0,
+            vpaddd zmm2 zmm2 zmm0,
+            vpaddd zmm6 zmm6 zmm4,
+
+            vmovdqu32 (indexed r8 rax 4 0) zmm2,
+            vmovdqu32 (indexed r8 rax 4 64) zmm6,
+            vmovdqu32 (indexed rdi rax 4 0) zmm1,
+            vmovdqu32 (indexed rdi rax 4 64) zmm5,
+
+            mov rax rcx,
+            jmp blocks32,
+
+            label blocks16,
+            lea rcx (at rax 16),
+            cmp rcx rsi,
+            ja singles,
+
+            vmovdqu32 zmm0 (indexed rdi rax 4 0),
+            vmovdqu32 zmm1 (indexed rdx rax 4 0),
+            vmovdqa32 zmm2 zmm0,
+            vpternlogd zmm2 zmm1 zmm21 0x28,
+            vpsrld zmm2 zmm2 1,
+            vpternlogd zmm0 zmm1 zmm1 0xC0,
+            vpaddd zmm2 zmm2 zmm0,
+            vmovdqu32 (indexed r8 rax 4 0) zmm2,
+            vmovdqu32 (indexed rdi rax 4 0) zmm1,
+            mov rax rcx,
+
+            label singles,
+            cmp rax rsi,
+            jae finish,
+            mov r9d (indexed rdi rax 4 0),
+            mov r10d (indexed rdx rax 4 0),
+            mov r11d r9d,
+            xor r11d r10d,
+            and r11d (imm 0xFFFEFEFE),
+            shr r11d 1,
+            and r9d r10d,
+            add r11d r9d,
+            mov (indexed r8 rax 4 0) r11d,
+            mov (indexed rdi rax 4 0) r10d,
+            inc rax,
+            jmp singles,
+
+            label finish,
+            vzeroupper,
+            ret
+        ]
+    }
+{
+    let len = cur_argb.len();
+    let mut i: usize = 0;
+    while i < len {
+        let cur = cur_argb[i];
+        out[i] = blend_pixels_base(prev_argb[i], cur);
+        prev_argb[i] = cur;
+        i += 1;
+    }
+}
+
+#[test]
+fn test_apply_filter_avx512_all() {
+    let ppu: [u16; 35] = [
+        0x0000, 0x001F, 0x03E0, 0x7C00, 0x7FFF, 0x8000, 0xFFFF, 0x1234,
+        0x5678, 0x2468, 0x1357, 0x7BCE, 0x0421, 0x3DEF, 0x4210, 0x739C,
+        0x0001, 0x0020, 0x0400, 0x0010, 0x0200, 0x4000, 0x1111, 0x2222,
+        0x3333, 0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999, 0xAAAA,
+        0xBBBB, 0xCCCC, 0xDDDD,
+    ];
+    let mut out_512: [u32; 35] = [0; 35];
+    let mut out_base: [u32; 35] = [0; 35];
+    apply_filter_raw_avx512(&ppu, &mut out_512);
+    gba_video_base::apply_filter_raw_base(&ppu, &mut out_base, 35);
+    assert_eq!(out_512[0], out_base[0]);
+    assert_eq!(out_512[15], out_base[15]);
+    assert_eq!(out_512[31], out_base[31]);
+    assert_eq!(out_512[34], out_base[34]);
+
+    let mut prev_argb: [u32; 35] = [0xFF00_0000; 35];
+    let mut prev_raw: [u16; 35] = [0; 35];
+    let mut out_b512: [u32; 35] = [0; 35];
+    let mut out_bbase: [u32; 35] = [0; 35];
+    apply_filter_blend_raw_cached_avx512(&ppu, &mut prev_argb, &mut out_b512);
+    gba_video_base::apply_filter_blend_raw_base(&ppu, &mut prev_raw, &mut out_bbase, 35);
+    assert_eq!(out_b512[0], out_bbase[0]);
+    assert_eq!(out_b512[15], out_bbase[15]);
+    assert_eq!(out_b512[31], out_bbase[31]);
+    assert_eq!(out_b512[34], out_bbase[34]);
+    assert_eq!(prev_argb[34], out_base[34]);
+
+    let mut prev_s: [u32; 35] = [0xFF00_0000; 35];
+    let mut out_s: [u32; 35] = [0; 35];
+    blend_pixels_slice_avx512(&mut prev_s, &out_base, &mut out_s);
+    assert_eq!(out_s[0], out_bbase[0]);
+    assert_eq!(out_s[31], out_bbase[31]);
+    assert_eq!(out_s[34], out_bbase[34]);
+    assert_eq!(prev_s[34], out_base[34]);
+}

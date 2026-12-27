@@ -1,0 +1,189 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod RawAvx512 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssembly.Body use
+    AreValid, Argument, Implements, passed, shared_slice, unique_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved
+from RattleAssembly.Proofs.Filling use
+    IsFilled, fills, get_or-tabulated, is_tabulated, length-tabulated, tabulated, unfilled
+from RattleAssembly.Proofs.Lanes use lane-first, lane-joined
+from RattleAssembly.Proofs.Running use Contents, From, Job, begin, job, run, within
+from RattleAssembly.State use Registers, lane, rax, rdi, rdx, rsi, size16, size32
+use Rattle.gba_video_avx512.crate.assembly as assembly
+from Rattle.gba_video_avx512.crate.proofs.BitLemmas use
+    rgb555_fused_asm_eq, rgb555_spec_lt, rgb555_ternlog_step
+from Rattle.gba_video_avx512.specs use blocks16, blocks32, rgb555_to_argb_spec, singles
+from RattleGenerated.Prelude use bit_and, bit_or
+from native.Bits use bit_laws
+from native.List use get_or, length
+from native.Nat use mod-mod
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (ppu out : List ℕ) where
+  abbrev pub wanted : ℕ → ℕ
+  wanted i = rgb555_to_argb_spec (get_or ppu i 0)
+
+  abbrev pub arguments : List Argument
+  arguments = [ shared_slice (unsigned size16) ppu, unique_slice (unsigned size32) out ]
+
+  abbrev call : List Passed
+  call = passed arguments (tabulated (length ppu) wanted, tt)
+
+  record Consts (s : Registers) : Type 0 where
+    c16 : (k : ℕ) → k < 16 → lane size32 k (s.vector 16) ≡ 0x000000F8
+    c17 : (k : ℕ) → k < 16 → lane size32 k (s.vector 17) ≡ 0xFF000000
+    c18 : (k : ℕ) → k < 16 → lane size32 k (s.vector 18) ≡ 0x00F80000
+    c19 : (k : ℕ) → k < 16 → lane size32 k (s.vector 19) ≡ 0x0000F800
+    c20 : (k : ℕ) → k < 16 → lane size32 k (s.vector 20) ≡ 0x00070707
+
+  record Progress (entry : Entry) (i : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi)
+        × (s.general rdx ≡ entry.general rdx)
+        × (s.general rsi ≡ length ppu)
+        × (s.general rax ≡ i)
+        × i ≤ length ppu
+    has_ppu : (j : ℕ) → c 0 j ≡ get_or ppu j 0
+    filled : IsFilled i (λ j. get_or out j 0) wanted (c 1)
+
+  mod _ (valid : AreValid arguments) (entry : Entry)
+      (bounds : (length ppu ≡ length out)
+        × entry.general rdi + 2 * length ppu < 2 ^ 64
+        × entry.general rdx + 4 * length out < 2 ^ 64) where
+    abbrev this : Job
+    this = job (assembly.apply_filter_raw_avx512-body {𝓁}).code call none entry
+
+    by_singles : (left i : ℕ) (s : Registers) (c : Contents)
+        → length ppu < i + left
+        → Progress entry i s c
+        → From this singles s c
+    by_singles zero i s c is_enough now = absurd (omega now.registers)
+    by_singles (suc left) i s c is_enough now =
+        let registers = now.registers in
+        run
+          (λ is_done. run (now.kept, tt,
+              (λ j is_in. now.filled.below j grind_qf ∙ sym (get_or-tabulated (length ppu) wanted j grind_qf),
+              tt)),
+            λ has_more.
+              let fits : i < length ppu = grind_qf in
+              within 0 i omega (
+                within 1 i omega (
+                  by_singles left (i + 1) _ _ omega (record {
+                    kept = now.kept;
+                    registers = omega;
+                    has_ppu = now.has_ppu;
+                    filled = fills now.filled λ k is_in.
+                        let first : i + k ≡ i = omega in
+                        let hp : get_or ppu i 0 < 65536 = valid.0.1 i fits in
+                        let hspec = rgb555_fused_asm_eq (get_or ppu i 0) hp in
+                        rw (lane-first size32 k _ is_in, first, now.has_ppu i)
+                          (grind (hspec, hp, bit_laws));
+                  }))))
+
+    by_blocks16 : (i : ℕ) (s : Registers) (c : Contents)
+        → Consts s
+        → Progress entry i s c
+        → From this blocks16 s c
+    by_blocks16 i s c cs now =
+        let registers = now.registers in
+        run
+          (λ _. by_singles (suc (length ppu)) i _ _ omega (record {
+            kept = now.kept; registers = now.registers; has_ppu = now.has_ppu; filled = now.filled;
+          }),
+            λ has_more.
+              let fits : i + 16 ≤ length ppu = grind_qf in
+              within 0 i omega (
+                within 1 i omega (
+                  by_singles (suc (length ppu)) (i + 16) _ _ omega (record {
+                    kept = now.kept;
+                    registers = omega;
+                    has_ppu = now.has_ppu;
+                    filled = fills now.filled λ k is_in.
+                        let hp : get_or ppu (i + k) 0 < 65536 = valid.0.1 (i + k) omega in
+                        let pm16 : get_or ppu (i + k) 0 % 65536 ≡ get_or ppu (i + k) 0 = omega in
+                        let pm32 : get_or ppu (i + k) 0 % 2 ^ 32 ≡ get_or ppu (i + k) 0 = omega in
+                        simp (lane-joined, mod-mod, pm16, pm32, cs.c16, cs.c17, cs.c18, cs.c19, cs.c20, now.has_ppu)
+                          (rgb555_ternlog_step (get_or ppu (i + k) 0) hp);
+                  }))))
+
+    by_blocks32 : (left i : ℕ) (s : Registers) (c : Contents)
+        → length ppu < i + left
+        → Consts s
+        → Progress entry i s c
+        → From this blocks32 s c
+    by_blocks32 zero i s c is_enough _ now = absurd (omega now.registers)
+    by_blocks32 (suc left) i s c is_enough cs now =
+        let registers = now.registers in
+        run
+          (λ _. by_blocks16 i _ _ (record {
+            c16 = cs.c16; c17 = cs.c17; c18 = cs.c18; c19 = cs.c19; c20 = cs.c20;
+          }) (record {
+            kept = now.kept; registers = now.registers; has_ppu = now.has_ppu; filled = now.filled;
+          }),
+            λ has_more.
+              let fits : i + 32 ≤ length ppu = grind_qf in
+              let step : (i + 16) + 16 ≡ i + 32 = omega in
+              within 0 i omega (
+                within 0 (i + 16) omega (
+                  within 1 i omega (
+                    within 1 (i + 16) omega (
+                      by_blocks32 left (i + 32) _ _ omega (record {
+                        c16 = cs.c16; c17 = cs.c17; c18 = cs.c18; c19 = cs.c19; c20 = cs.c20;
+                      }) (record {
+                        kept = now.kept;
+                        registers = omega;
+                        has_ppu = now.has_ppu;
+                        filled = rw (← step) (
+                          fills (fills now.filled λ k is_in.
+                            let hp : get_or ppu (i + k) 0 < 65536 = valid.0.1 (i + k) omega in
+                            let pm16 : get_or ppu (i + k) 0 % 65536 ≡ get_or ppu (i + k) 0 = omega in
+                            let pm32 : get_or ppu (i + k) 0 % 2 ^ 32 ≡ get_or ppu (i + k) 0 = omega in
+                            simp (lane-joined, mod-mod, pm16, pm32, cs.c16, cs.c17, cs.c18, cs.c19, cs.c20, now.has_ppu)
+                              (rgb555_ternlog_step (get_or ppu (i + k) 0) hp))
+                          (λ k is_in.
+                            let idx_eq : (i + 16) + k ≡ i + 16 + k = omega in
+                            let hp : get_or ppu (i + 16 + k) 0 < 65536 = valid.0.1 (i + 16 + k) omega in
+                            let pm16 : get_or ppu (i + 16 + k) 0 % 65536 ≡ get_or ppu (i + 16 + k) 0 = omega in
+                            let pm32 : get_or ppu (i + 16 + k) 0 % 2 ^ 32 ≡ get_or ppu (i + 16 + k) 0 = omega in
+                            simp (lane-joined, mod-mod, pm16, pm32, cs.c16, cs.c17, cs.c18, cs.c19, cs.c20, now.has_ppu, idx_eq)
+                              (rgb555_ternlog_step (get_or ppu (i + 16 + k) 0) hp)));
+                      }))))))
+
+  pub implements :
+      AreValid arguments
+      → length ppu ≡ length out
+      → Implements (assembly.apply_filter_raw_avx512-body {𝓁}) arguments none
+          λ _ left. (i : ℕ) → i < length ppu → get_or left.0 i 0 ≡ wanted i
+  implements valid same_length = record {
+    result = tt;
+    left = (tabulated (length ppu) wanted, tt);
+    is_valid =
+        (tt, ((rw same_length (length-tabulated _ _),
+          λ i is_in.
+            let lt_ppu : i < length ppu = rw same_length is_in in
+            rw (get_or-tabulated _ wanted i lt_ppu) (rgb555_spec_lt (get_or ppu i 0) (valid.0.1 i lt_ppu))), tt));
+    is_allowed = get_or-tabulated _ wanted;
+    is_only = λ _ others fit each.
+        let same = is_tabulated _ wanted others.0 (fit.1.0.0 ∙ sym same_length) each in (refl, λ i. (same i, tt));
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        by_blocks32 valid entry omega (suc (length ppu)) 0 _ _ omega
+          (record {
+            c16 = λ k is_in. simp lane-joined omega;
+            c17 = λ k is_in. simp lane-joined omega;
+            c18 = λ k is_in. simp lane-joined omega;
+            c19 = λ k is_in. simp lane-joined omega;
+            c20 = λ k is_in. simp lane-joined omega;
+          })
+          (record {
+            kept = refl;
+            registers = omega;
+            has_ppu = λ _. refl;
+            filled = unfilled;
+          });
+  }

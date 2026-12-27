@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod BitLemmas
+mod BlendRawAvx512
+mod BlendSliceAvx512
+mod RawAvx512
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+
+from Prim.Native.Nat use ℕ
+use Rattle.gba_video_avx512.crate.assembly as assembly
+use Rattle.gba_video_avx512.crate.needs as needs
+from native.List use elements, get_elem?-eq-get_or, get_or-set-ne, get_or-set_same, lengths
+from std.Path use ◌≡◌
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths)
+
+pub apply_filter_raw_avx512-asm-by_hand {𝓁} : assembly.apply_filter_raw_avx512 {𝓁}
+apply_filter_raw_avx512-asm-by_hand _ ppu out valid same_length =
+    RawAvx512.implements {𝓁} ppu.now out.old valid same_length
+
+pub apply_filter_raw_avx512-loop-i-preserved {𝓁} : needs.apply_filter_raw_avx512-loop-i-preserved-goal {𝓁}
+apply_filter_raw_avx512-loop-i-preserved known =
+    let (same_end, same_len, done) = known.loop-i.invariant in
+    ( same_end
+    , grind (same_len, lengths)
+    , λ k hk. grind (get_elem?-eq-get_or {A = ℕ} _ 0, get_or-set-ne, get_or-set_same, done, known.rgb555_to_argb_base-out.ensures.value)
+    )
+
+pub apply_filter_raw_avx512-returns {𝓁} : needs.apply_filter_raw_avx512-returns-goal {𝓁}
+apply_filter_raw_avx512-returns known i is_in =
+    rw (← known.loop-i.invariant.0, known.end-out) (known.loop-i.invariant.2 i omega)
+
+pub apply_filter_blend_raw_cached_avx512-asm-by_hand {𝓁} : assembly.apply_filter_blend_raw_cached_avx512 {𝓁}
+apply_filter_blend_raw_cached_avx512-asm-by_hand _ ppu prev_argb out valid same_lens =
+    BlendRawAvx512.implements {𝓁} ppu.now prev_argb.old out.old valid (same_lens.unnamed-1, same_lens.unnamed-2)
+
+pub apply_filter_blend_raw_cached_avx512-loop-i-preserved {𝓁} :
+    needs.apply_filter_blend_raw_cached_avx512-loop-i-preserved-goal {𝓁}
+apply_filter_blend_raw_cached_avx512-loop-i-preserved known =
+    let (same_out, same_prev, len_out, len_prev, done_out, done_prev, rest_prev) = known.loop-i.invariant in
+    let prev_i = rest_prev known.loop-i.i omega in
+    ( same_out
+    , same_prev
+    , grind (len_out, lengths)
+    , grind (len_prev, lengths)
+    , λ k hk. grind (get_elem?-eq-get_or {A = ℕ} _ 0, get_or-set-ne, get_or-set_same, done_out, prev_i,
+        known.rgb555_to_argb_base-cur.ensures.value, known.blend_pixels_base-out.ensures.value)
+    , λ k hk. grind (get_elem?-eq-get_or {A = ℕ} _ 0, get_or-set-ne, get_or-set_same, done_prev,
+        known.rgb555_to_argb_base-cur.ensures.value)
+    , λ k hk. grind (get_or-set-ne, rest_prev k omega)
+    )
+
+pub apply_filter_blend_raw_cached_avx512-returns {𝓁} :
+    needs.apply_filter_blend_raw_cached_avx512-returns-goal {𝓁}
+apply_filter_blend_raw_cached_avx512-returns known =
+    ( λ i is_in. rw (← known.loop-i.invariant.0, known.end-out) (known.loop-i.invariant.4 i omega)
+    , λ i is_in. rw (← known.loop-i.invariant.1, known.end-prev_argb) (known.loop-i.invariant.5 i omega)
+    )
+
+pub blend_pixels_slice_avx512-asm-by_hand {𝓁} : assembly.blend_pixels_slice_avx512 {𝓁}
+blend_pixels_slice_avx512-asm-by_hand _ prev_argb cur_argb out valid same_lens =
+    BlendSliceAvx512.implements {𝓁} prev_argb.old cur_argb.now out.old valid (same_lens.unnamed-1, same_lens.unnamed-2)
+
+pub blend_pixels_slice_avx512-loop-i-preserved {𝓁} :
+    needs.blend_pixels_slice_avx512-loop-i-preserved-goal {𝓁}
+blend_pixels_slice_avx512-loop-i-preserved known =
+    let (same_out, same_prev, len_out, len_prev, done_out, done_prev, rest_prev) = known.loop-i.invariant in
+    let prev_i = rest_prev known.loop-i.i omega in
+    ( same_out
+    , same_prev
+    , grind (len_out, lengths)
+    , grind (len_prev, lengths)
+    , λ k hk. grind (get_elem?-eq-get_or {A = ℕ} _ 0, get_or-set-ne, get_or-set_same, done_out, prev_i,
+        known.blend_pixels_base-out.ensures.value)
+    , λ k hk. grind (get_elem?-eq-get_or {A = ℕ} _ 0, get_or-set-ne, get_or-set_same, done_prev)
+    , λ k hk. grind (get_or-set-ne, rest_prev k omega)
+    )
+
+pub blend_pixels_slice_avx512-returns {𝓁} :
+    needs.blend_pixels_slice_avx512-returns-goal {𝓁}
+blend_pixels_slice_avx512-returns known =
+    ( λ i is_in. rw (← known.loop-i.invariant.0, known.end-out) (known.loop-i.invariant.4 i omega)
+    , λ i is_in. rw (← known.loop-i.invariant.1, known.end-prev_argb) (known.loop-i.invariant.5 i omega)
+    )

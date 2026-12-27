@@ -1,0 +1,319 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from Prim.Native.Nat use suc, zero
+from Rattle.gba_video_base.specs use blend_pixels_spec, conv5to8_spec, rgb555_to_argb_spec
+from RattleAssembly.State use size32
+from RattleAssembly.Wide use by_table
+from RattleGenerated.Prelude use
+    bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from native.Bits use bit_and_step, bit_laws, bit_or_step, bit_xor_step, digit_laws
+
+abbrev U32_M : ℕ
+U32_M = 2 ^ 32
+
+-- General k-bit bitwise truth-table identities for vpternlogd (0xEA, 0x28, 0xC0)
+-- proved by structural induction on bit width k using bit_{and,or,xor}_step.
+ternlog_ea_k : (k a b c : ℕ) → a < 2 ^ k → b < 2 ^ k → c < 2 ^ k
+    → let na = (2 ^ k - 1) - a in
+      let nb = (2 ^ k - 1) - b in
+      let nc = (2 ^ k - 1) - c in
+      bit_or (bit_or (bit_or (bit_or (bit_or 0 (bit_and na (bit_and nb c))) (bit_and na (bit_and b c)))
+        (bit_and a (bit_and nb c))) (bit_and a (bit_and b nc))) (bit_and a (bit_and b c))
+      ≡ bit_or (bit_and a b) c
+ternlog_ea_k zero a b c ha hb hc = grind (bit_laws, ha, hb, hc)
+ternlog_ea_k (suc k) a b c ha hb hc =
+    let ih = ternlog_ea_k k (a / 2) (b / 2) (c / 2) omega omega omega in
+    let na = (2 ^ suc k - 1) - a in
+    let nb = (2 ^ suc k - 1) - b in
+    let nc = (2 ^ suc k - 1) - c in
+    let hna : na / 2 ≡ (2 ^ k - 1) - a / 2 = omega in
+    let hnb : nb / 2 ≡ (2 ^ k - 1) - b / 2 = omega in
+    let hnc : nc / 2 ≡ (2 ^ k - 1) - c / 2 = omega in
+    let r1 = bit_and nb c in
+    let r2 = bit_and b c in
+    let r3 = bit_and b nc in
+    let t1 = bit_and na r1 in
+    let t2 = bit_and na r2 in
+    let t3 = bit_and a r1 in
+    let t4 = bit_and a r3 in
+    let t5 = bit_and a r2 in
+    let o1 = bit_or 0 t1 in
+    let o2 = bit_or o1 t2 in
+    let o3 = bit_or o2 t3 in
+    let o4 = bit_or o3 t4 in
+    let o5 = bit_or o4 t5 in
+    let ab = bit_and a b in
+    let rhs = bit_or ab c in
+    grind only (
+        ih, hna, hnb, hnc,
+        bit_and_step nb c, bit_and_step b c, bit_and_step b nc,
+        bit_and_step na r1, bit_and_step na r2, bit_and_step a r1, bit_and_step a r3, bit_and_step a r2,
+        bit_or_step 0 t1, bit_or_step o1 t2, bit_or_step o2 t3, bit_or_step o3 t4, bit_or_step o4 t5,
+        bit_and_step a b, bit_or_step ab c, ha, hb, hc
+    )
+
+ternlog_28_k : (k a b c : ℕ) → a < 2 ^ k → b < 2 ^ k → c < 2 ^ k
+    → let na = (2 ^ k - 1) - a in
+      let nb = (2 ^ k - 1) - b in
+      bit_or (bit_or 0 (bit_and na (bit_and b c))) (bit_and a (bit_and nb c))
+      ≡ bit_and (bit_xor a b) c
+ternlog_28_k zero a b c ha hb hc = grind (bit_laws, ha, hb, hc)
+ternlog_28_k (suc k) a b c ha hb hc =
+    let ih = ternlog_28_k k (a / 2) (b / 2) (c / 2) omega omega omega in
+    let na = (2 ^ suc k - 1) - a in
+    let nb = (2 ^ suc k - 1) - b in
+    let hna : na / 2 ≡ (2 ^ k - 1) - a / 2 = omega in
+    let hnb : nb / 2 ≡ (2 ^ k - 1) - b / 2 = omega in
+    let r1 = bit_and b c in
+    let r2 = bit_and nb c in
+    let t1 = bit_and na r1 in
+    let t2 = bit_and a r2 in
+    let o1 = bit_or 0 t1 in
+    let xab = bit_xor a b in
+    grind only (
+        ih, hna, hnb,
+        bit_and_step b c, bit_and_step nb c,
+        bit_and_step na r1, bit_and_step a r2,
+        bit_or_step 0 t1, bit_or_step o1 t2,
+        bit_xor_step a b, bit_and_step xab c, ha, hb, hc
+    )
+
+ternlog_c0_k : (k a b c : ℕ) → a < 2 ^ k → b < 2 ^ k → c < 2 ^ k
+    → let nc = (2 ^ k - 1) - c in
+      bit_or (bit_or 0 (bit_and a (bit_and b nc))) (bit_and a (bit_and b c))
+      ≡ bit_and a b
+ternlog_c0_k zero a b c ha hb hc = grind (bit_laws, ha, hb, hc)
+ternlog_c0_k (suc k) a b c ha hb hc =
+    let ih = ternlog_c0_k k (a / 2) (b / 2) (c / 2) omega omega omega in
+    let nc = (2 ^ suc k - 1) - c in
+    let hnc : nc / 2 ≡ (2 ^ k - 1) - c / 2 = omega in
+    let r1 = bit_and b nc in
+    let r2 = bit_and b c in
+    let t1 = bit_and a r1 in
+    let t2 = bit_and a r2 in
+    let o1 = bit_or 0 t1 in
+    grind only (
+        ih, hnc,
+        bit_and_step b nc, bit_and_step b c,
+        bit_and_step a r1, bit_and_step a r2,
+        bit_or_step 0 t1, bit_or_step o1 t2,
+        bit_and_step a b, ha, hb, hc
+    )
+
+-- Exact semantics of AVX-512 vpternlogd truth tables 0xEA, 0x28, 0xC0 on 32-bit lanes
+pub ternlog_ea : (a b c : ℕ) → a < U32_M → b < U32_M → c < U32_M
+    → by_table size32 0xEA 8 a b c ≡ bit_or (bit_and a b) c
+ternlog_ea a b c ha hb hc = ternlog_ea_k 32 a b c ha hb hc
+
+pub ternlog_28 : (a b c : ℕ) → a < U32_M → b < U32_M → c < U32_M
+    → by_table size32 0x28 8 a b c ≡ bit_and (bit_xor a b) c
+ternlog_28 a b c ha hb hc = ternlog_28_k 32 a b c ha hb hc
+
+pub ternlog_c0 : (a b c : ℕ) → a < U32_M → b < U32_M → c < U32_M
+    → by_table size32 0xC0 8 a b c ≡ bit_and a b
+ternlog_c0 a b c ha hb hc = ternlog_c0_k 32 a b c ha hb hc
+
+pub ternlog_ea_mod : (a b c : ℕ) → a < U32_M → b < U32_M → c < U32_M
+    → by_table size32 0xEA 8 a b c % U32_M ≡ bit_or (bit_and a b) c
+ternlog_ea_mod a b c ha hb hc =
+    let h1 = ternlog_ea a b c ha hb hc in
+    let hb2 : bit_or (bit_and a b) c < U32_M = grind (bit_laws, digit_laws, ha, hb, hc) in
+    grind only (h1, hb2)
+
+pub ternlog_28_mod : (a b c : ℕ) → a < U32_M → b < U32_M → c < U32_M
+    → by_table size32 0x28 8 a b c % U32_M ≡ bit_and (bit_xor a b) c
+ternlog_28_mod a b c ha hb hc =
+    let h1 = ternlog_28 a b c ha hb hc in
+    let hb2 : bit_and (bit_xor a b) c < U32_M = grind (bit_laws, digit_laws, ha, hb, hc) in
+    grind only (h1, hb2)
+
+pub ternlog_c0_mod : (a b c : ℕ) → a < U32_M → b < U32_M → c < U32_M
+    → by_table size32 0xC0 8 a b c % U32_M ≡ bit_and a b
+ternlog_c0_mod a b c ha hb hc =
+    let h1 = ternlog_c0 a b c ha hb hc in
+    let hb2 : bit_and a b < U32_M = grind (bit_laws, digit_laws, ha, hb) in
+    grind only (h1, hb2)
+
+pack_argb_or_eq_add :
+    (r8 g8 b8 : ℕ) → r8 < 256 → g8 < 256 → b8 < 256
+    → bit_or (bit_or (bit_or 0xFF000000 (r8 * 65536 % U32_M)) (g8 * 256 % U32_M)) b8
+      ≡ 0xFF000000 + r8 * 65536 + g8 * 256 + b8
+pack_argb_or_eq_add r8 g8 b8 hr hg hb =
+    let s1 : bit_or 0xFF000000 (r8 * 65536 % U32_M) ≡ 0xFF000000 + r8 * 65536 = grind (bit_laws, digit_laws) in
+    let s2 : bit_or (0xFF000000 + r8 * 65536) (g8 * 256 % U32_M) ≡ 0xFF000000 + r8 * 65536 + g8 * 256 = grind (bit_laws, digit_laws) in
+    let s3 : bit_or (0xFF000000 + r8 * 65536 + g8 * 256) b8 ≡ 0xFF000000 + r8 * 65536 + g8 * 256 + b8 = grind (bit_laws, digit_laws) in
+    grind only (s1, s2, s3)
+
+bit_or_split_pow2 :
+    (k hx lx hy ly : ℕ) → lx < 2 ^ k → ly < 2 ^ k
+    → bit_or (hx * 2 ^ k + lx) (hy * 2 ^ k + ly) ≡ bit_or hx hy * 2 ^ k + bit_or lx ly
+bit_or_split_pow2 zero hx lx hy ly hlx hly = grind (bit_laws)
+bit_or_split_pow2 (suc k) hx lx hy ly hlx hly =
+    let ih = bit_or_split_pow2 k hx (lx / 2) hy (ly / 2) omega omega in
+    let s1 = bit_or_step (hx * 2 ^ suc k + lx) (hy * 2 ^ suc k + ly) in
+    let s2 = bit_or_step lx ly in
+    grind only (ih, s1, s2, hlx, hly)
+
+bit_or_split256 :
+    (hx lx hy ly : ℕ) → lx < 256 → ly < 256
+    → bit_or (hx * 256 + lx) (hy * 256 + ly) ≡ bit_or hx hy * 256 + bit_or lx ly
+bit_or_split256 hx lx hy ly hlx hly = bit_or_split_pow2 8 hx lx hy ly hlx hly
+
+fused_rgb555_pack :
+    (r g b : ℕ) → r < 32 → g < 32 → b < 32
+    → let hi = bit_or (bit_or (r * 524288 % U32_M) (g * 2048 % U32_M)) (b * 8) in
+      bit_or (bit_or 0xFF000000 hi) (bit_and (hi / 32) 0x00070707)
+      ≡ 0xFF000000 + (r * 8 + r / 4) * 65536 + (g * 8 + g / 4) * 256 + (b * 8 + b / 4)
+fused_rgb555_pack r g b hr hg hb =
+    let h1 : bit_or (r * 524288 % U32_M) (g * 2048 % U32_M) ≡ r * 524288 + g * 2048 = grind (bit_laws, digit_laws) in
+    let hi_eq : bit_or (bit_or (r * 524288 % U32_M) (g * 2048 % U32_M)) (b * 8) ≡ r * 524288 + g * 2048 + b * 8 =
+        grind (bit_laws, digit_laws, h1) in
+    let lo_eq : bit_and ((r * 524288 + g * 2048 + b * 8) / 32) 0x00070707 ≡ (r / 4) * 65536 + (g / 4) * 256 + b / 4 =
+        grind (bit_laws, digit_laws) in
+    let h2 : bit_or 0xFF000000 (r * 524288 + g * 2048 + b * 8) ≡ 0xFF000000 + r * 524288 + g * 2048 + b * 8 =
+        grind (bit_laws, digit_laws) in
+    let s_b : bit_or (b * 8) (b / 4) ≡ b * 8 + b / 4 = grind (bit_laws, digit_laws) in
+    let s_g : bit_or (g * 8) (g / 4) ≡ g * 8 + g / 4 = grind (bit_laws, digit_laws) in
+    let s_r0 : bit_or (r * 8) (r / 4) ≡ r * 8 + r / 4 = grind (bit_laws, digit_laws) in
+    let s_r : bit_or (0xFF00 + r * 8) (r / 4) ≡ 0xFF00 + r * 8 + r / 4 =
+        grind only (bit_or_split256 0xFF (r * 8) 0 (r / 4) omega omega, s_r0, bit_laws) in
+    let step2 : bit_or ((0xFF00 + r * 8) * 256 + g * 8) ((r / 4) * 256 + g / 4)
+                ≡ (0xFF00 + r * 8 + r / 4) * 256 + (g * 8 + g / 4) =
+        grind only (bit_or_split256 (0xFF00 + r * 8) (g * 8) (r / 4) (g / 4) omega omega, s_r, s_g) in
+    let step3 : bit_or (((0xFF00 + r * 8) * 256 + g * 8) * 256 + b * 8) (((r / 4) * 256 + g / 4) * 256 + b / 4)
+                ≡ ((0xFF00 + r * 8 + r / 4) * 256 + (g * 8 + g / 4)) * 256 + (b * 8 + b / 4) =
+        grind only (bit_or_split256 ((0xFF00 + r * 8) * 256 + g * 8) (b * 8) ((r / 4) * 256 + g / 4) (b / 4) omega omega, step2, s_b) in
+    grind only (hi_eq, lo_eq, h2, step3)
+
+-- Scalar fused RGB555 -> ARGB8888 (for scalar tail)
+pub rgb555_fused_asm_eq :
+    (p : ℕ) → p < 65536
+    → let hi = bit_or (bit_or (bit_and p 0x001F * 2 ^ 19 % U32_M) (bit_and p 0x03E0 * 2 ^ 6 % U32_M)) (bit_and p 0x7C00 / 2 ^ 7) in
+      bit_or (bit_or 0xFF000000 hi) (bit_and (hi / 2 ^ 5) 0x00070707) % U32_M ≡ rgb555_to_argb_spec p
+rgb555_fused_asm_eq p hp =
+    let r = bit_and p 31 in
+    let g = bit_and (p / 32) 31 in
+    let b = bit_and (p / 1024) 31 in
+    let hr : r < 32 = grind (bit_laws, digit_laws) in
+    let hg : g < 32 = grind (bit_laws, digit_laws) in
+    let hb : b < 32 = grind (bit_laws, digit_laws) in
+    let eg : bit_and p 0x03E0 * 64 % U32_M ≡ g * 2048 % U32_M = grind (bit_laws, digit_laws) in
+    let eb : bit_and p 0x7C00 / 128 ≡ b * 8 = grind (bit_laws, digit_laws) in
+    let lhs = fused_rgb555_pack r g b hr hg hb in
+    let rhs = pack_argb_or_eq_add (conv5to8_spec r) (conv5to8_spec g) (conv5to8_spec b) omega omega omega in
+    let bound : rgb555_to_argb_spec p < U32_M = grind only (rhs, hr, hg, hb) in
+    grind only (eg, eb, lhs, rhs, hr, hg, hb, bound)
+
+-- Ultra-compact 8-instruction AVX-512 vpternlogd RGB555 -> ARGB8888:
+-- s1 = ((p >> 7) & 0xF8) | 0xFF000000
+-- s2 = ((p << 19) & 0x00F80000) | s1
+-- hi = ((p << 6) & 0x0000F800) | s2
+-- res = ((hi >> 5) & 0x00070707) | hi
+pub rgb555_ternlog_asm_eq :
+    (p : ℕ) → p < 65536
+    → let s1 = bit_or (bit_and (p / 2 ^ 7) 0x000000F8) 0xFF000000 in
+      let s2 = bit_or (bit_and (p * 2 ^ 19 % U32_M) 0x00F80000) s1 in
+      let hi = bit_or (bit_and (p * 2 ^ 6 % U32_M) 0x0000F800) s2 in
+      bit_or (bit_and (hi / 2 ^ 5) 0x00070707) hi % U32_M ≡ rgb555_to_argb_spec p
+rgb555_ternlog_asm_eq p hp =
+    let r = bit_and p 31 in
+    let g = bit_and (p / 32) 31 in
+    let b = bit_and (p / 1024) 31 in
+    let hr : r < 32 = grind (bit_laws, digit_laws) in
+    let hg : g < 32 = grind (bit_laws, digit_laws) in
+    let hb : b < 32 = grind (bit_laws, digit_laws) in
+    let eb : bit_and (p / 128) 0xF8 ≡ b * 8 = grind (bit_laws, digit_laws) in
+    let er : bit_and (p * 524288 % U32_M) 0x00F80000 ≡ r * 524288 = grind (bit_laws, digit_laws) in
+    let eg : bit_and (p * 64 % U32_M) 0x0000F800 ≡ g * 2048 = grind (bit_laws, digit_laws) in
+    let hi_val : let s1 = bit_or (b * 8) 0xFF000000 in
+                 let s2 = bit_or (r * 524288) s1 in
+                 bit_or (g * 2048) s2 ≡ 0xFF000000 + r * 524288 + g * 2048 + b * 8 =
+        grind (bit_laws, digit_laws, hr, hg, hb) in
+    let lo_val : bit_and ((0xFF000000 + r * 524288 + g * 2048 + b * 8) / 32) 0x00070707
+                 ≡ (r / 4) * 65536 + (g / 4) * 256 + b / 4 =
+        grind (bit_laws, digit_laws, hr, hg, hb) in
+    let s_b : bit_or (b * 8) (b / 4) ≡ b * 8 + b / 4 = grind (bit_laws, digit_laws, hb) in
+    let s_g : bit_or (g * 8) (g / 4) ≡ g * 8 + g / 4 = grind (bit_laws, digit_laws, hg) in
+    let s_r0 : bit_or (r * 8) (r / 4) ≡ r * 8 + r / 4 = grind (bit_laws, digit_laws, hr) in
+    let s_r : bit_or (0xFF00 + r * 8) (r / 4) ≡ 0xFF00 + r * 8 + r / 4 =
+        grind only (bit_or_split256 0xFF (r * 8) 0 (r / 4) omega omega, s_r0, bit_laws) in
+    let step2 : bit_or ((0xFF00 + r * 8) * 256 + g * 8) ((r / 4) * 256 + g / 4)
+                ≡ (0xFF00 + r * 8 + r / 4) * 256 + (g * 8 + g / 4) =
+        grind only (bit_or_split256 (0xFF00 + r * 8) (g * 8) (r / 4) (g / 4) omega omega, s_r, s_g) in
+    let step3 : bit_or (((0xFF00 + r * 8) * 256 + g * 8) * 256 + b * 8) (((r / 4) * 256 + g / 4) * 256 + b / 4)
+                ≡ ((0xFF00 + r * 8 + r / 4) * 256 + (g * 8 + g / 4)) * 256 + (b * 8 + b / 4) =
+        grind only (bit_or_split256 ((0xFF00 + r * 8) * 256 + g * 8) (b * 8) ((r / 4) * 256 + g / 4) (b / 4) omega omega, step2, s_b) in
+    let rhs = pack_argb_or_eq_add (conv5to8_spec r) (conv5to8_spec g) (conv5to8_spec b) omega omega omega in
+    let bound : rgb555_to_argb_spec p < U32_M = grind only (rhs, hr, hg, hb) in
+    let comm : bit_or ((r / 4) * 65536 + (g / 4) * 256 + b / 4) (0xFF000000 + r * 524288 + g * 2048 + b * 8)
+               ≡ bit_or (0xFF000000 + r * 524288 + g * 2048 + b * 8) ((r / 4) * 65536 + (g / 4) * 256 + b / 4) =
+        grind (bit_laws) in
+    grind only (eb, er, eg, hi_val, lo_val, step3, rhs, bound, comm, hr, hg, hb)
+
+pub rgb555_spec_lt : (p : ℕ) → p < 65536 → rgb555_to_argb_spec p < U32_M
+rgb555_spec_lt p hp =
+    let r = bit_and p 31 in
+    let g = bit_and (p / 32) 31 in
+    let b = bit_and (p / 1024) 31 in
+    let hr : r < 32 = grind (bit_laws, digit_laws) in
+    let hg : g < 32 = grind (bit_laws, digit_laws) in
+    let hb : b < 32 = grind (bit_laws, digit_laws) in
+    let rhs = pack_argb_or_eq_add (conv5to8_spec r) (conv5to8_spec g) (conv5to8_spec b) omega omega omega in
+    grind only (rhs, hr, hg, hb)
+
+pub blend_asm_eq :
+    (a b : ℕ) → a < U32_M → b < U32_M
+    → ((bit_and (bit_xor a b) 0xFFFEFEFE / 2) + bit_and a b) % U32_M ≡ blend_pixels_spec a b
+blend_asm_eq a b ha hb =
+    let hbound : (bit_and (bit_xor a b) 0xFFFEFEFE / 2) + bit_and a b < U32_M =
+        grind (bit_laws, digit_laws) in
+    omega hbound
+
+pub blend_spec_lt : (a b : ℕ) → a < U32_M → b < U32_M → blend_pixels_spec a b < U32_M
+blend_spec_lt a b ha hb = grind (bit_laws, digit_laws)
+
+-- Direct end-to-end lemma for the 8-instruction vpternlogd RGB555 -> ARGB8888 lane sequence
+-- (in normal form after `simp (lane-joined, mod-mod, ...)`)
+pub rgb555_ternlog_step :
+    (p : ℕ) → p < 65536
+    → let t3 = p / 2 ^ 7 % U32_M in
+      let t1 = p * 2 ^ 19 % U32_M in
+      let t2 = p * 2 ^ 6 % U32_M in
+      let s1 = by_table size32 0xEA 8 t3 0x000000F8 0xFF000000 % U32_M in
+      let s2 = by_table size32 0xEA 8 t1 0x00F80000 s1 % U32_M in
+      let hi = by_table size32 0xEA 8 t2 0x0000F800 s2 % U32_M in
+      let lo = hi / 2 ^ 5 % U32_M in
+      by_table size32 0xEA 8 lo 0x00070707 hi % U32_M ≡ rgb555_to_argb_spec p
+rgb555_ternlog_step p hp =
+    let t3 = p / 2 ^ 7 % U32_M in
+    let t1 = p * 2 ^ 19 % U32_M in
+    let t2 = p * 2 ^ 6 % U32_M in
+    let ht3 : t3 ≡ p / 2 ^ 7 = omega in
+    let hs1 = ternlog_ea_mod t3 0x000000F8 0xFF000000 omega omega omega in
+    let s1 = by_table size32 0xEA 8 t3 0x000000F8 0xFF000000 % U32_M in
+    let hs2 = ternlog_ea_mod t1 0x00F80000 s1 omega omega omega in
+    let s2 = by_table size32 0xEA 8 t1 0x00F80000 s1 % U32_M in
+    let hhi = ternlog_ea_mod t2 0x0000F800 s2 omega omega omega in
+    let hi = by_table size32 0xEA 8 t2 0x0000F800 s2 % U32_M in
+    let lo = hi / 2 ^ 5 % U32_M in
+    let hlo : lo ≡ hi / 2 ^ 5 = omega in
+    let hres = ternlog_ea_mod lo 0x00070707 hi omega omega omega in
+    let hspec = rgb555_ternlog_asm_eq p hp in
+    let hhi_lt : hi < U32_M = omega in
+    let hbound : bit_or (bit_and (hi / 2 ^ 5) 0x00070707) hi < U32_M =
+        grind (bit_laws, digit_laws, hhi_lt) in
+    grind only (ht3, hs1, hs2, hhi, hlo, hres, hspec, hbound)
+
+-- Direct end-to-end lemma for the integer-domain vpternlogd SWAR blend lane sequence
+pub blend_ternlog_step :
+    (a b : ℕ) → a < U32_M → b < U32_M
+    → let x = by_table size32 0x28 8 a b 0xFFFEFEFE % U32_M in
+      let s = x / 2 % U32_M in
+      let y = by_table size32 0xC0 8 a b b % U32_M in
+      (s + y) % U32_M ≡ blend_pixels_spec a b
+blend_ternlog_step a b ha hb =
+    let hx = ternlog_28_mod a b 0xFFFEFEFE ha hb omega in
+    let x = by_table size32 0x28 8 a b 0xFFFEFEFE % U32_M in
+    let hs : x / 2 % U32_M ≡ x / 2 = omega in
+    let hy = ternlog_c0_mod a b b ha hb hb in
+    let hb_eq = blend_asm_eq a b ha hb in
+    grind only (hx, hs, hy, hb_eq)

@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gba_avx512_bench.crate.given use
+    bench_blend_raw-given, bench_blend_slice-given, bench_raw-given, check_parity_len-given,
+    init_frames-given, main-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub init_frames {𝓁} : init_frames-given {𝓁, _}
+init_frames = record {
+  loop-i = λ now. length now.f0.old ≡ 38400;
+  loop-i-2 = λ now. length now.f1.old ≡ 38400;
+  loop-i-3 = λ now. length now.f2.old ≡ 38400;
+}
+
+abbrev pub check_parity_len {𝓁} : check_parity_len-given {𝓁, _}
+check_parity_len = record {
+  loop-k = λ now. (length now.p_raw.old ≡ now.len) × (length now.p_argb.old ≡ now.len);
+  loop-k-2 = λ _. ⊤;
+  loop-k-3 = λ _. ⊤;
+}
+
+abbrev pub bench_raw {𝓁} : bench_raw-given {𝓁, _}
+bench_raw = record {
+  loop-w = λ now. length now.out.old ≡ 38400;
+  loop-r = λ now. length now.out.old ≡ 38400;
+  loop-f = λ now. length now.out.old ≡ 38400;
+}
+
+abbrev pub bench_blend_raw {𝓁} : bench_blend_raw-given {𝓁, _}
+bench_blend_raw = record {
+  loop-w = λ now. (length now.prev_argb.old ≡ 38400) × (length now.out.old ≡ 38400);
+  loop-r = λ now. (length now.prev_argb.old ≡ 38400) × (length now.out.old ≡ 38400);
+  loop-f = λ now. (length now.prev_argb.old ≡ 38400) × (length now.out.old ≡ 38400);
+}
+
+abbrev pub bench_blend_slice {𝓁} : bench_blend_slice-given {𝓁, _}
+bench_blend_slice = record {
+  loop-w = λ now. (length now.prev_argb.old ≡ 38400) × (length now.out.old ≡ 38400);
+  loop-r = λ now. (length now.prev_argb.old ≡ 38400) × (length now.out.old ≡ 38400);
+  loop-f = λ now. (length now.prev_argb.old ≡ 38400) × (length now.out.old ≡ 38400);
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-ti = λ now.
+      (length now.prev_argb ≡ 38400) × (length now.prev_raw ≡ 38400)
+      × (length now.out_512 ≡ 38400) × (length now.out_base ≡ 38400);
+  loop-i = λ now. length now.prev_argb ≡ 38400;
+}
