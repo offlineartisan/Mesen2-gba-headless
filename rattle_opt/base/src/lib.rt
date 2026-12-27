@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![total]
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+pub fn conv5to8_base(c: u32) -> u32
+    requires { c < 32 }
+    ensures { result ≡ specs.conv5to8_spec c }
+    ensures bound { result < 256 }
+{
+    (c << 3) + (c >> 2)
+}
+
+#[inline(always)]
+pub fn rgb555_to_argb_base(p: u16) -> u32
+    ensures { result ≡ specs.rgb555_to_argb_spec p }
+{
+    let pu = p as u32;
+    let r = conv5to8_base(pu & 0x1F_u32);
+    let g = conv5to8_base((pu >> 5) & 0x1F_u32);
+    let b = conv5to8_base((pu >> 10) & 0x1F_u32);
+    0xFF00_0000_u32 | (r << 16) | (g << 8) | b
+}
+
+#[inline(always)]
+pub fn blend_pixels_base(a: u32, b: u32) -> u32
+    ensures { result ≡ specs.blend_pixels_spec a b }
+{
+    (((a ^ b) & 0xFFFE_FEFE_u32) >> 1) + (a & b)
+}
+
+#[inline(never)]
+pub fn apply_filter_raw_base(ppu: &[u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length out.old }
+    ensures len { length out.new ≡ length out.old }
+    ensures body { (k : ℕ) → k < n → get_or out.new k 0 ≡ specs.rgb555_to_argb_spec (get_or ppu.now k 0) }
+    ensures tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = rgb555_to_argb_base(ppu[i]);
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn apply_filter_blend_raw_base(ppu: &[u16], prev: &mut [u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev.old }
+    requires { n ≤ length out.old }
+    ensures out_len { length out.new ≡ length out.old }
+    ensures prev_len { length prev.new ≡ length prev.old }
+    ensures body {
+        (k : ℕ) → k < n →
+        get_or out.new k 0 ≡ specs.blend_raw_spec (get_or prev.old k 0) (get_or ppu.now k 0)
+    }
+    ensures prev_body {
+        (k : ℕ) → k < n → get_or prev.new k 0 ≡ get_or ppu.now k 0
+    }
+    ensures out_tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+    ensures prev_tail { (k : ℕ) → n ≤ k → get_or prev.new k 0 ≡ get_or prev.old k 0 }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let p = prev[i];
+        let c = ppu[i];
+        out[i] = blend_pixels_base(rgb555_to_argb_base(p), rgb555_to_argb_base(c));
+        prev[i] = c;
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn apply_filter_lut_base(ppu: &[u16], pal: &[u32], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+    ensures len { length out.new ≡ length out.old }
+    ensures body { (k : ℕ) → k < n → get_or out.new k 0 ≡ specs.lut_lookup_spec pal.now (get_or ppu.now k 0) }
+    ensures tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let idx = (ppu[i] & 0x7FFF_u16) as usize;
+        out[i] = pal[idx];
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn apply_filter_blend_lut_base(ppu: &[u16], prev: &mut [u16], pal: &[u32], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev.old }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+    ensures out_len { length out.new ≡ length out.old }
+    ensures prev_len { length prev.new ≡ length prev.old }
+    ensures body {
+        (k : ℕ) → k < n →
+        get_or out.new k 0 ≡ specs.blend_lut_spec pal.now (get_or prev.old k 0) (get_or ppu.now k 0)
+    }
+    ensures prev_body {
+        (k : ℕ) → k < n → get_or prev.new k 0 ≡ get_or ppu.now k 0
+    }
+    ensures out_tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+    ensures prev_tail { (k : ℕ) → n ≤ k → get_or prev.new k 0 ≡ get_or prev.old k 0 }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let p = prev[i];
+        let c = ppu[i];
+        let a = pal[(p & 0x7FFF_u16) as usize];
+        let b = pal[(c & 0x7FFF_u16) as usize];
+        out[i] = blend_pixels_base(a, b);
+        prev[i] = c;
+        i += 1;
+    }
+}
+
+#[test]
+fn test_base_kernels() {
+    assert_eq!(conv5to8_base(0), 0);
+    assert_eq!(conv5to8_base(31), 255);
+    assert_eq!(rgb555_to_argb_base(0x0000_u16), 0xFF00_0000_u32);
+    assert_eq!(rgb555_to_argb_base(0x7FFF_u16), 0xFFFF_FFFF_u32);
+    assert_eq!(rgb555_to_argb_base(0x8000_u16), 0xFF00_0000_u32);
+    assert_eq!(rgb555_to_argb_base(0x001F_u16), 0xFFFF_0000_u32);
+    assert_eq!(rgb555_to_argb_base(0x03E0_u16), 0xFF00_FF00_u32);
+    assert_eq!(rgb555_to_argb_base(0x7C00_u16), 0xFF00_00FF_u32);
+    assert_eq!(blend_pixels_base(0xFF00_0000_u32, 0xFFFF_FFFF_u32), 0xFF7F_7F7F_u32);
+    assert_eq!(blend_pixels_base(0xFF12_3456_u32, 0xFF12_3456_u32), 0xFF12_3456_u32);
+
+    let ppu: [u16; 4] = [0x0000, 0x001F, 0x03E0, 0x7FFF];
+    let mut prev: [u16; 4] = [0x0000, 0x0000, 0x7FFF, 0x7FFF];
+    let mut out: [u32; 4] = [0, 0, 0, 0];
+    apply_filter_raw_base(&ppu, &mut out, 4);
+    assert_eq!(out[0], 0xFF00_0000_u32);
+    assert_eq!(out[1], 0xFFFF_0000_u32);
+    assert_eq!(out[2], 0xFF00_FF00_u32);
+    assert_eq!(out[3], 0xFFFF_FFFF_u32);
+
+    apply_filter_blend_raw_base(&ppu, &mut prev, &mut out, 4);
+    assert_eq!(out[0], 0xFF00_0000_u32);
+    assert_eq!(out[1], 0xFF7F_0000_u32);
+    assert_eq!(out[2], 0xFF7F_FF7F_u32);
+    assert_eq!(out[3], 0xFFFF_FFFF_u32);
+    assert_eq!(prev[1], 0x001F_u16);
+}
+

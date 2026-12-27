@@ -1,0 +1,290 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod BlendTheorems
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs use U32_MOD
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use u_bin_lane, u_splat_lane
+from Rattle.gba_video_opt.crate.needs use
+    apply_filter_blend_lut_cached_opt-vec-preserved-goal,
+    apply_filter_blend_raw_opt-rem-preserved-goal,
+    apply_filter_blend_raw_opt-vec-preserved-goal,
+    apply_filter_raw_opt-vec-preserved-goal,
+    blend_pixels_u32x8-returns-goal,
+    rgb555_to_argb_u32x8-returns-goal
+from Rattle.gba_video_opt.crate.proofs.BlendTheorems use
+    blend_pixels_no_overflow, conv5to8_or_eq_add
+from Rattle.gba_video_opt.specs use conv5to8_spec, rgb555_to_argb_spec
+from RattleGenerated.Prelude use
+    bit_and, bit_or, bit_xor, inl, inr, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bits use bit_laws
+from native.List use elements, get_or, lengths
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths, bit_and_two_pow_sub_one, bit_laws)
+
+pub blend_pixels_u32x8-returns {𝓁} : blend_pixels_u32x8-returns-goal {𝓁}
+blend_pixels_u32x8-returns known l lt =
+    let al = get_or known.args.a l 0 in
+    let bl = get_or known.args.b l 0 in
+    let hxor = u_bin_lane bit_xor known.args.a known.args.b known.bitxor.result l known.bitxor.ensures.value omega omega in
+    let sm = u_splat_lane 8 0xFFFEFEFE l known.splat.result known.splat.ensures.value lt in
+    let hmask : get_or known.bitand.result l 0 ≡ bit_and (bit_xor al bl) 0xFFFEFEFE =
+        u_bin_lane bit_and known.bitxor.result known.splat.result known.bitand.result l known.bitand.ensures.value omega omega
+        ∙ ap (λ x. bit_and x (get_or known.splat.result l 0)) hxor
+        ∙ ap (bit_and (bit_xor al bl)) sm in
+    let s1 = u_splat_lane 8 1 l known.splat-2.result known.splat-2.ensures.value lt in
+    let hshr : get_or known.shr.result l 0 ≡ bit_and (bit_xor al bl) 0xFFFEFEFE / 2 =
+        u_bin_lane (λ x y. x / (2 ^ (y % 32))) known.bitand.result known.splat-2.result known.shr.result l known.shr.ensures.value omega omega
+        ∙ ap (λ x. x / (2 ^ (get_or known.splat-2.result l 0 % 32))) hmask
+        ∙ ap (λ k. bit_and (bit_xor al bl) 0xFFFEFEFE / (2 ^ (k % 32))) s1 in
+    let hand = u_bin_lane bit_and known.args.a known.args.b known.bitand-2.result l known.bitand-2.ensures.value omega omega in
+    let hadd : get_or known.add.result l 0 ≡ ((bit_and (bit_xor al bl) 0xFFFEFEFE / 2) + bit_and al bl) % U32_MOD =
+        u_bin_lane (λ x y. (x + y) % U32_MOD) known.shr.result known.bitand-2.result known.add.result l known.add.ensures.value omega omega
+        ∙ ap (λ x. (x + get_or known.bitand-2.result l 0) % U32_MOD) hshr
+        ∙ ap (λ y. ((bit_and (bit_xor al bl) 0xFFFEFEFE / 2) + y) % U32_MOD) hand in
+    hadd ∙ blend_pixels_no_overflow al bl (known.ranges.a-lanes l lt) (known.ranges.b-lanes l lt)
+
+pub rgb555_to_argb_u32x8-returns {𝓁} : rgb555_to_argb_u32x8-returns-goal {𝓁}
+rgb555_to_argb_u32x8-returns known l lt =
+    let pl = get_or known.args.p l 0 in
+    let sm5 = u_splat_lane 8 31 l known.splat-mask5.result known.splat-mask5.ensures.value lt in
+    let s5  = u_splat_lane 8 5  l known.splat.result known.splat.ensures.value lt in
+    let s10 = u_splat_lane 8 10 l known.splat-2.result known.splat-2.ensures.value lt in
+    let hr5 : get_or known.bitand-r5.result l 0 ≡ bit_and pl 31 =
+        u_bin_lane bit_and known.args.p known.splat-mask5.result known.bitand-r5.result l known.bitand-r5.ensures.value omega omega
+        ∙ ap (bit_and pl) sm5 in
+    let hshr5 : get_or known.shr.result l 0 ≡ pl / 32 =
+        u_bin_lane (λ x y. x / (2 ^ (y % 32))) known.args.p known.splat.result known.shr.result l known.shr.ensures.value omega omega
+        ∙ ap (λ k. pl / (2 ^ (k % 32))) s5 in
+    let hg5 : get_or known.bitand-g5.result l 0 ≡ bit_and (pl / 32) 31 =
+        u_bin_lane bit_and known.shr.result known.splat-mask5.result known.bitand-g5.result l known.bitand-g5.ensures.value omega omega
+        ∙ ap (λ x. bit_and x (get_or known.splat-mask5.result l 0)) hshr5
+        ∙ ap (bit_and (pl / 32)) sm5 in
+    let hshr10 : get_or known.shr-2.result l 0 ≡ pl / 1024 =
+        u_bin_lane (λ x y. x / (2 ^ (y % 32))) known.args.p known.splat-2.result known.shr-2.result l known.shr-2.ensures.value omega omega
+        ∙ ap (λ k. pl / (2 ^ (k % 32))) s10 in
+    let hb5 : get_or known.bitand-b5.result l 0 ≡ bit_and (pl / 1024) 31 =
+        u_bin_lane bit_and known.shr-2.result known.splat-mask5.result known.bitand-b5.result l known.bitand-b5.ensures.value omega omega
+        ∙ ap (λ x. bit_and x (get_or known.splat-mask5.result l 0)) hshr10
+        ∙ ap (bit_and (pl / 1024)) sm5 in
+
+    let r5v = bit_and pl 31 in
+    let g5v = bit_and (pl / 32) 31 in
+    let b5v = bit_and (pl / 1024) 31 in
+
+    let s3a = u_splat_lane 8 3 l known.splat-3.result known.splat-3.ensures.value lt in
+    let s2a = u_splat_lane 8 2 l known.splat-4.result known.splat-4.ensures.value lt in
+    let hrshl : get_or known.shl.result l 0 ≡ r5v * 8 % U32_MOD =
+        u_bin_lane (λ x y. (x * (2 ^ (y % 32))) % U32_MOD) known.bitand-r5.result known.splat-3.result known.shl.result l known.shl.ensures.value omega omega
+        ∙ ap (λ x. (x * (2 ^ (get_or known.splat-3.result l 0 % 32))) % U32_MOD) hr5
+        ∙ ap (λ k. (r5v * (2 ^ (k % 32))) % U32_MOD) s3a in
+    let hrshr : get_or known.shr-3.result l 0 ≡ r5v / 4 =
+        u_bin_lane (λ x y. x / (2 ^ (y % 32))) known.bitand-r5.result known.splat-4.result known.shr-3.result l known.shr-3.ensures.value omega omega
+        ∙ ap (λ x. x / (2 ^ (get_or known.splat-4.result l 0 % 32))) hr5
+        ∙ ap (λ k. r5v / (2 ^ (k % 32))) s2a in
+    let hr8 : get_or known.bitor-r8.result l 0 ≡ conv5to8_spec r5v =
+        u_bin_lane bit_or known.shl.result known.shr-3.result known.bitor-r8.result l known.bitor-r8.ensures.value omega omega
+        ∙ ap (λ x. bit_or x (get_or known.shr-3.result l 0)) hrshl
+        ∙ ap (bit_or (r5v * 8 % U32_MOD)) hrshr
+        ∙ conv5to8_or_eq_add r5v (grind (bit_and_two_pow_sub_one)) in
+
+    let s3b = u_splat_lane 8 3 l known.splat-5.result known.splat-5.ensures.value lt in
+    let s2b = u_splat_lane 8 2 l known.splat-6.result known.splat-6.ensures.value lt in
+    let hgshl : get_or known.shl-2.result l 0 ≡ g5v * 8 % U32_MOD =
+        u_bin_lane (λ x y. (x * (2 ^ (y % 32))) % U32_MOD) known.bitand-g5.result known.splat-5.result known.shl-2.result l known.shl-2.ensures.value omega omega
+        ∙ ap (λ x. (x * (2 ^ (get_or known.splat-5.result l 0 % 32))) % U32_MOD) hg5
+        ∙ ap (λ k. (g5v * (2 ^ (k % 32))) % U32_MOD) s3b in
+    let hgshr : get_or known.shr-4.result l 0 ≡ g5v / 4 =
+        u_bin_lane (λ x y. x / (2 ^ (y % 32))) known.bitand-g5.result known.splat-6.result known.shr-4.result l known.shr-4.ensures.value omega omega
+        ∙ ap (λ x. x / (2 ^ (get_or known.splat-6.result l 0 % 32))) hg5
+        ∙ ap (λ k. g5v / (2 ^ (k % 32))) s2b in
+    let hg8 : get_or known.bitor-g8.result l 0 ≡ conv5to8_spec g5v =
+        u_bin_lane bit_or known.shl-2.result known.shr-4.result known.bitor-g8.result l known.bitor-g8.ensures.value omega omega
+        ∙ ap (λ x. bit_or x (get_or known.shr-4.result l 0)) hgshl
+        ∙ ap (bit_or (g5v * 8 % U32_MOD)) hgshr
+        ∙ conv5to8_or_eq_add g5v (grind only (bit_and_two_pow_sub_one 5 (pl / 32))) in
+
+    let s3c = u_splat_lane 8 3 l known.splat-7.result known.splat-7.ensures.value lt in
+    let s2c = u_splat_lane 8 2 l known.splat-8.result known.splat-8.ensures.value lt in
+    let hbshl : get_or known.shl-3.result l 0 ≡ b5v * 8 % U32_MOD =
+        u_bin_lane (λ x y. (x * (2 ^ (y % 32))) % U32_MOD) known.bitand-b5.result known.splat-7.result known.shl-3.result l known.shl-3.ensures.value omega omega
+        ∙ ap (λ x. (x * (2 ^ (get_or known.splat-7.result l 0 % 32))) % U32_MOD) hb5
+        ∙ ap (λ k. (b5v * (2 ^ (k % 32))) % U32_MOD) s3c in
+    let hbshr : get_or known.shr-5.result l 0 ≡ b5v / 4 =
+        u_bin_lane (λ x y. x / (2 ^ (y % 32))) known.bitand-b5.result known.splat-8.result known.shr-5.result l known.shr-5.ensures.value omega omega
+        ∙ ap (λ x. x / (2 ^ (get_or known.splat-8.result l 0 % 32))) hb5
+        ∙ ap (λ k. b5v / (2 ^ (k % 32))) s2c in
+    let hb8 : get_or known.bitor-b8.result l 0 ≡ conv5to8_spec b5v =
+        u_bin_lane bit_or known.shl-3.result known.shr-5.result known.bitor-b8.result l known.bitor-b8.ensures.value omega omega
+        ∙ ap (λ x. bit_or x (get_or known.shr-5.result l 0)) hbshl
+        ∙ ap (bit_or (b5v * 8 % U32_MOD)) hbshr
+        ∙ conv5to8_or_eq_add b5v (grind only (bit_and_two_pow_sub_one 5 (pl / 1024))) in
+
+    let sff = u_splat_lane 8 0xFF000000 l known.splat-9.result known.splat-9.ensures.value lt in
+    let s16 = u_splat_lane 8 16 l known.splat-10.result known.splat-10.ensures.value lt in
+    let s8  = u_splat_lane 8 8  l known.splat-11.result known.splat-11.ensures.value lt in
+    let hr16 : get_or known.shl-4.result l 0 ≡ conv5to8_spec r5v * 65536 % U32_MOD =
+        u_bin_lane (λ x y. (x * (2 ^ (y % 32))) % U32_MOD) known.bitor-r8.result known.splat-10.result known.shl-4.result l known.shl-4.ensures.value omega omega
+        ∙ ap (λ x. (x * (2 ^ (get_or known.splat-10.result l 0 % 32))) % U32_MOD) hr8
+        ∙ ap (λ k. (conv5to8_spec r5v * (2 ^ (k % 32))) % U32_MOD) s16 in
+    let ho1 : get_or known.bitor.result l 0 ≡ bit_or 0xFF000000 (conv5to8_spec r5v * 65536 % U32_MOD) =
+        u_bin_lane bit_or known.splat-9.result known.shl-4.result known.bitor.result l known.bitor.ensures.value omega omega
+        ∙ ap (λ x. bit_or x (get_or known.shl-4.result l 0)) sff
+        ∙ ap (bit_or 0xFF000000) hr16 in
+    let hg8s : get_or known.shl-5.result l 0 ≡ conv5to8_spec g5v * 256 % U32_MOD =
+        u_bin_lane (λ x y. (x * (2 ^ (y % 32))) % U32_MOD) known.bitor-g8.result known.splat-11.result known.shl-5.result l known.shl-5.ensures.value omega omega
+        ∙ ap (λ x. (x * (2 ^ (get_or known.splat-11.result l 0 % 32))) % U32_MOD) hg8
+        ∙ ap (λ k. (conv5to8_spec g5v * (2 ^ (k % 32))) % U32_MOD) s8 in
+    let ho2 : get_or known.bitor-2.result l 0 ≡ bit_or (bit_or 0xFF000000 (conv5to8_spec r5v * 65536 % U32_MOD)) (conv5to8_spec g5v * 256 % U32_MOD) =
+        u_bin_lane bit_or known.bitor.result known.shl-5.result known.bitor-2.result l known.bitor-2.ensures.value omega omega
+        ∙ ap (λ x. bit_or x (get_or known.shl-5.result l 0)) ho1
+        ∙ ap (bit_or (bit_or 0xFF000000 (conv5to8_spec r5v * 65536 % U32_MOD))) hg8s in
+    u_bin_lane bit_or known.bitor-2.result known.bitor-b8.result known.bitor-3.result l known.bitor-3.ensures.value omega omega
+    ∙ ap (λ x. bit_or x (get_or known.bitor-b8.result l 0)) ho2
+    ∙ ap (bit_or (bit_or (bit_or 0xFF000000 (conv5to8_spec r5v * 65536 % U32_MOD)) (conv5to8_spec g5v * 256 % U32_MOD))) hb8
+
+pub apply_filter_raw_opt-vec-preserved {𝓁} : apply_filter_raw_opt-vec-preserved-goal {𝓁}
+apply_filter_raw_opt-vec-preserved known =
+    let inv = known.vec.invariant in
+    ( omega
+    , grind (known.store_u32x8.ensures.len, inv.1)
+    , λ k hk.
+        let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+        elim cases
+        [ inl lt ↦ known.store_u32x8.ensures.before k lt ∙ inv.2 k lt
+        | inr ge ↦
+            let d = k - known.vec.i in
+            let hd : known.vec.i + d ≡ k = omega in
+            let s1 = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hd)
+                ∙ known.store_u32x8.ensures.inside d omega
+                ∙ known.rgb555_to_argb_u32x8.ensures.value d omega in
+            let s2 = known.load_u16x8_as_u32x8-p.ensures.value d omega
+                ∙ ap (λ idx. get_or known.args.ppu.now idx 0) hd in
+            s1 ∙ ap rgb555_to_argb_spec s2
+        ]
+    , λ k hk. known.store_u32x8.ensures.after k omega ∙ inv.3 k omega
+    )
+
+pub apply_filter_blend_raw_opt-vec-preserved {𝓁} : apply_filter_blend_raw_opt-vec-preserved-goal {𝓁}
+apply_filter_blend_raw_opt-vec-preserved known =
+    let inv = known.vec.invariant in
+    ( omega
+    , grind (known.store_u32x8.ensures.len, inv.1)
+    , grind (known.copy_u16_8.ensures.len, inv.2)
+    , λ k hk.
+        let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+        elim cases
+        [ inl lt ↦ known.store_u32x8.ensures.before k lt ∙ inv.3 k lt
+        | inr ge ↦
+            let d = k - known.vec.i in
+            let hd : known.vec.i + d ≡ k = omega in
+            let h_out = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hd)
+                ∙ known.store_u32x8.ensures.inside d omega
+                ∙ known.blend_pixels_u32x8-blended.ensures.value d omega in
+            let h_pv = known.rgb555_to_argb_u32x8.ensures.value d omega
+                ∙ ap rgb555_to_argb_spec (known.load_u16x8_as_u32x8-pv.ensures.value d omega
+                    ∙ ap (λ idx. get_or known.vec.prev idx 0) hd
+                    ∙ inv.6 k ge) in
+            let h_cv = known.rgb555_to_argb_u32x8-2.ensures.value d omega
+                ∙ ap rgb555_to_argb_spec (known.load_u16x8_as_u32x8-cv.ensures.value d omega
+                    ∙ ap (λ idx. get_or known.args.ppu.now idx 0) hd) in
+            grind only (h_out, h_pv, h_cv)
+        ]
+    , λ k hk.
+        let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+        elim cases
+        [ inl lt ↦ known.copy_u16_8.ensures.before k lt ∙ inv.4 k lt
+        | inr ge ↦
+            let d = k - known.vec.i in
+            let hd : known.vec.i + d ≡ k = omega in
+            ap (λ idx. get_or known.borrow-copy_u16_8.new idx 0) (sym hd)
+            ∙ known.copy_u16_8.ensures.inside d omega
+            ∙ ap (λ idx. get_or known.args.ppu.now idx 0) hd
+        ]
+    , λ k hk. known.store_u32x8.ensures.after k omega ∙ inv.5 k omega
+    , λ k hk. known.copy_u16_8.ensures.after k omega ∙ inv.6 k omega
+    )
+
+pub apply_filter_blend_raw_opt-rem-preserved {𝓁} : apply_filter_blend_raw_opt-rem-preserved-goal {𝓁}
+apply_filter_blend_raw_opt-rem-preserved known =
+    let inv = known.rem.invariant in
+    let prev_at_i : get_or known.rem.prev known.rem.i 0 ≡ get_or known.args.prev.old known.rem.i 0 = inv.6 known.rem.i omega in
+    let p_eq : known.element-prev.value ≡ get_or known.args.prev.old known.rem.i 0 =
+        grind (with_elements, known.element-prev.is, prev_at_i) in
+    let c_eq : known.element-ppu.value ≡ get_or known.args.ppu.now known.rem.i 0 =
+        grind (with_elements, known.element-ppu.is) in
+    ( omega
+    , grind (lengths, inv.1)
+    , grind (lengths, inv.2)
+    , λ k hk.
+        let cases : (k < known.rem.i) ⊎ (k ≡ known.rem.i) = omega in
+        elim cases
+        [ inl lt ↦ grind (elements, inv.3 k lt, inv.1)
+        | inr eq ↦ grind (elements, inv.1, eq, p_eq, c_eq, known.rgb555_to_argb_base.ensures.value, known.rgb555_to_argb_base-2.ensures.value, known.blend_pixels_base-out.ensures.value)
+        ]
+    , λ k hk.
+        let cases : (k < known.rem.i) ⊎ (k ≡ known.rem.i) = omega in
+        elim cases
+        [ inl lt ↦ grind (elements, inv.4 k lt, inv.2)
+        | inr eq ↦ grind (elements, inv.2, eq, c_eq)
+        ]
+    , λ k hk. grind (elements, inv.5 k omega, inv.1)
+    , λ k hk. grind (elements, inv.6 k omega, inv.2)
+    )
+
+pub apply_filter_blend_lut_cached_opt-vec-preserved {𝓁} : apply_filter_blend_lut_cached_opt-vec-preserved-goal {𝓁}
+apply_filter_blend_lut_cached_opt-vec-preserved known =
+    let inv = known.vec.invariant in
+    ( omega
+    , grind (known.store_u32x8.ensures.len, inv.1)
+    , grind (known.copy_u16_8.ensures.len, inv.2)
+    , grind (known.store_u32x8-2.ensures.len, inv.3)
+    , λ k hk.
+        let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+        elim cases
+        [ inl lt ↦ known.store_u32x8.ensures.before k lt ∙ inv.4 k lt
+        | inr ge ↦
+            let d = k - known.vec.i in
+            let hd : known.vec.i + d ≡ k = omega in
+            let h_out = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hd)
+                ∙ known.store_u32x8.ensures.inside d omega
+                ∙ known.blend_pixels_u32x8-blended.ensures.value d omega in
+            let h_pv = known.load_u32x8-prev_v.ensures.value d omega
+                ∙ ap (λ idx. get_or known.vec.prev_argb idx 0) hd
+                ∙ inv.9 k ge
+                ∙ known.requires.cache_inv k omega in
+            let h_cv = known.gather_lut_u32x8-cur_v.ensures.value d omega
+                ∙ ap (λ idx. get_or known.args.pal.now (bit_and (get_or known.args.ppu.now idx 0) 0x7FFF) 0) hd in
+            grind only (h_out, h_pv, h_cv)
+        ]
+    , λ k hk.
+        let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+        elim cases
+        [ inl lt ↦ known.copy_u16_8.ensures.before k lt ∙ inv.5 k lt
+        | inr ge ↦
+            let d = k - known.vec.i in
+            let hd : known.vec.i + d ≡ k = omega in
+            ap (λ idx. get_or known.borrow-copy_u16_8.new idx 0) (sym hd)
+            ∙ known.copy_u16_8.ensures.inside d omega
+            ∙ ap (λ idx. get_or known.args.ppu.now idx 0) hd
+        ]
+    , λ k hk.
+        let cases : (k < known.vec.i) ⊎ (known.vec.i ≤ k) = omega in
+        elim cases
+        [ inl lt ↦ known.store_u32x8-2.ensures.before k lt ∙ inv.6 k lt
+        | inr ge ↦
+            let d = k - known.vec.i in
+            let hd : known.vec.i + d ≡ k = omega in
+            ap (λ idx. get_or known.borrow-store_u32x8-2.new idx 0) (sym hd)
+            ∙ known.store_u32x8-2.ensures.inside d omega
+            ∙ known.gather_lut_u32x8-cur_v.ensures.value d omega
+            ∙ ap (λ idx. get_or known.args.pal.now (bit_and (get_or known.args.ppu.now idx 0) 0x7FFF) 0) hd
+        ]
+    , λ k hk. known.store_u32x8.ensures.after k omega ∙ inv.7 k omega
+    , λ k hk. known.copy_u16_8.ensures.after k omega ∙ inv.8 k omega
+    , λ k hk. known.store_u32x8-2.ensures.after k omega ∙ inv.9 k omega
+    )

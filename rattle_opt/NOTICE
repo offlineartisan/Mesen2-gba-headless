@@ -1,0 +1,13 @@
+Mesen2-gba-headless rattle_opt
+License: GPL-3.0-only
+
+Library-specific Rattle models, specs, proofs, and FFI harnesses in this
+directory are derived from https://github.com/mechanize-work/Mesen2-gba-headless
+(a fork of https://github.com/NovaSquirrel/Mesen2) and are licensed under
+GPL-3.0-only (see LICENSE in this directory).
+
+This Bazel module depends on external permissive libraries:
+- rattle_dsp_proofs (//dsp_core) from rattlecage (MIT)
+- Rattle / AnTT toolchain from Anthropic (Apache-2.0)
+
+Do not copy files from this directory into MIT or Apache-2.0 repositories.

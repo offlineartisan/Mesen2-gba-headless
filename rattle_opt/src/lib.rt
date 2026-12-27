@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![total]
+#![targets("x86_64-linux")]
+
+use gba_video_base::{
+    apply_filter_blend_lut_base, apply_filter_blend_raw_base,
+    apply_filter_lut_base, apply_filter_raw_base,
+};
+use gba_video_opt::{
+    apply_filter_blend_lut_cached_opt, apply_filter_blend_raw_opt,
+    apply_filter_lut_opt, apply_filter_raw_opt,
+};
+
+ghost { from native.List use get_or };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_raw_base(ppu: &[u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length out.old }
+{
+    apply_filter_raw_base(ppu, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_raw_opt(ppu: &[u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length out.old }
+{
+    apply_filter_raw_opt(ppu, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_blend_raw_base(ppu: &[u16], prev: &mut [u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev.old }
+    requires { n ≤ length out.old }
+{
+    apply_filter_blend_raw_base(ppu, prev, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_blend_raw_opt(ppu: &[u16], prev: &mut [u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev.old }
+    requires { n ≤ length out.old }
+{
+    apply_filter_blend_raw_opt(ppu, prev, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_lut_base(ppu: &[u16], pal: &[u32], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+{
+    apply_filter_lut_base(ppu, pal, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_lut_opt(ppu: &[u16], pal: &[u32], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+{
+    apply_filter_lut_opt(ppu, pal, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_blend_lut_base(ppu: &[u16], prev: &mut [u16], pal: &[u32], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev.old }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+{
+    apply_filter_blend_lut_base(ppu, prev, pal, out, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gba_video_apply_blend_lut_cached_opt(
+    ppu: &[u16],
+    prev_raw: &mut [u16],
+    prev_argb: &mut [u32],
+    pal: &[u32],
+    out: &mut [u32],
+    n: usize,
+)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev_raw.old }
+    requires { n ≤ length prev_argb.old }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+    requires cache_inv {
+        (k : ℕ) → k < n → get_or prev_argb.old k 0 ≡ specs.lut_lookup_spec pal.now (get_or prev_raw.old k 0)
+    }
+{
+    apply_filter_blend_lut_cached_opt(ppu, prev_raw, prev_argb, pal, out, n);
+}

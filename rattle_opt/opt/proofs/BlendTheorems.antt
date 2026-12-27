@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from Prim.Native.Nat use suc, zero
+from Rattle.dsp_core.specs use U32_MOD
+from Rattle.gba_video_base.specs use blend_pixels_spec, conv5to8_spec
+from RattleGenerated.Prelude use
+    bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from native.Bits use bit_laws, digit_laws
+from std.Path use refl
+
+-- Theorem 1: Bit-exact equivalence of (c << 3) | (c >> 2) and (c << 3) + (c >> 2) for 5-bit channels
+pub conv5to8_or_eq_add : (c : ℕ) → c < 32 → bit_or (c * 8 % U32_MOD) (c / 4) ≡ conv5to8_spec c
+conv5to8_or_eq_add c hc = grind (bit_laws, digit_laws)
+
+-- Theorem 2: SWAR BlendPixels is commutative over ℕ
+pub blend_pixels_comm : (a b : ℕ) → blend_pixels_spec a b ≡ blend_pixels_spec b a
+blend_pixels_comm a b = grind (bit_laws)
+
+-- Theorem 3: SWAR BlendPixels is idempotent (BlendPixels(c, c) == c) for all u32
+pub blend_pixels_idempotent : (c : ℕ) → c < U32_MOD → blend_pixels_spec c c ≡ c
+blend_pixels_idempotent c hc = grind (bit_laws)
+
+-- Theorem 4: SWAR BlendPixels never overflows u32, so wrapping SIMD lane add equals exact ℕ sum
+pub blend_pixels_no_overflow :
+    (a b : ℕ) → a < U32_MOD → b < U32_MOD
+    → ((bit_and (bit_xor a b) 0xFFFEFEFE / 2) + bit_and a b) % U32_MOD ≡ blend_pixels_spec a b
+blend_pixels_no_overflow a b ha hb =
+    let hbound : (bit_and (bit_xor a b) 0xFFFEFEFE / 2) + bit_and a b < U32_MOD =
+        grind (bit_laws, digit_laws) in
+    omega hbound

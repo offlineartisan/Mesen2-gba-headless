@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gba_video_opt.crate.given use
+    apply_filter_blend_lut_cached_opt-given, apply_filter_blend_raw_opt-given,
+    apply_filter_lut_opt-given, apply_filter_raw_opt-given
+from Rattle.gba_video_opt.specs use
+    blend_lut_spec, blend_raw_spec, lut_lookup_spec, rgb555_to_argb_spec
+from RattleGenerated.Prelude use length, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+
+abbrev pub apply_filter_raw_opt {𝓁} : apply_filter_raw_opt-given {𝓁, _}
+apply_filter_raw_opt = record {
+  vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ rgb555_to_argb_spec (get_or now.ppu.now k 0))
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0);
+  vec-measure = λ now. now.n - now.i;
+  rem = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ rgb555_to_argb_spec (get_or now.ppu.now k 0))
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0);
+  rem-measure = λ now. now.n - now.i;
+}
+
+abbrev pub apply_filter_blend_raw_opt {𝓁} : apply_filter_blend_raw_opt-given {𝓁, _}
+apply_filter_blend_raw_opt = record {
+  vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × (length now.prev.old ≡ length now.args.prev.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ blend_raw_spec (get_or now.args.prev.old k 0) (get_or now.ppu.now k 0))
+    × ((k : ℕ) → k < now.i → get_or now.prev.old k 0 ≡ get_or now.ppu.now k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.prev.old k 0 ≡ get_or now.args.prev.old k 0);
+  vec-measure = λ now. now.n - now.i;
+  rem = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × (length now.prev.old ≡ length now.args.prev.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ blend_raw_spec (get_or now.args.prev.old k 0) (get_or now.ppu.now k 0))
+    × ((k : ℕ) → k < now.i → get_or now.prev.old k 0 ≡ get_or now.ppu.now k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.prev.old k 0 ≡ get_or now.args.prev.old k 0);
+  rem-measure = λ now. now.n - now.i;
+}
+
+abbrev pub apply_filter_lut_opt {𝓁} : apply_filter_lut_opt-given {𝓁, _}
+apply_filter_lut_opt = record {
+  unroll = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ lut_lookup_spec now.pal.now (get_or now.ppu.now k 0))
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0);
+  unroll-measure = λ now. now.n - now.i;
+  rem = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ lut_lookup_spec now.pal.now (get_or now.ppu.now k 0))
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0);
+  rem-measure = λ now. now.n - now.i;
+}
+
+abbrev pub apply_filter_blend_lut_cached_opt {𝓁} : apply_filter_blend_lut_cached_opt-given {𝓁, _}
+apply_filter_blend_lut_cached_opt = record {
+  vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × (length now.prev_raw.old ≡ length now.args.prev_raw.old)
+    × (length now.prev_argb.old ≡ length now.args.prev_argb.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ blend_lut_spec now.pal.now (get_or now.args.prev_raw.old k 0) (get_or now.ppu.now k 0))
+    × ((k : ℕ) → k < now.i → get_or now.prev_raw.old k 0 ≡ get_or now.ppu.now k 0)
+    × ((k : ℕ) → k < now.i → get_or now.prev_argb.old k 0 ≡ lut_lookup_spec now.pal.now (get_or now.ppu.now k 0))
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.prev_raw.old k 0 ≡ get_or now.args.prev_raw.old k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.prev_argb.old k 0 ≡ get_or now.args.prev_argb.old k 0);
+  vec-measure = λ now. now.n - now.i;
+  rem = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × (length now.prev_raw.old ≡ length now.args.prev_raw.old)
+    × (length now.prev_argb.old ≡ length now.args.prev_argb.old)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ blend_lut_spec now.pal.now (get_or now.args.prev_raw.old k 0) (get_or now.ppu.now k 0))
+    × ((k : ℕ) → k < now.i → get_or now.prev_raw.old k 0 ≡ get_or now.ppu.now k 0)
+    × ((k : ℕ) → k < now.i → get_or now.prev_argb.old k 0 ≡ lut_lookup_spec now.pal.now (get_or now.ppu.now k 0))
+    × ((k : ℕ) → now.i ≤ k → get_or now.out.old k 0 ≡ get_or now.args.out.old k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.prev_raw.old k 0 ≡ get_or now.args.prev_raw.old k 0)
+    × ((k : ℕ) → now.i ≤ k → get_or now.prev_argb.old k 0 ≡ get_or now.args.prev_argb.old k 0);
+  rem-measure = λ now. now.n - now.i;
+}

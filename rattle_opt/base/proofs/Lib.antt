@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from Rattle.gba_video_base.crate.needs use apply_filter_blend_raw_base-loop-i-preserved-goal
+from RattleGenerated.Prelude use inl, inr, ℕ, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bits use bit_laws, digit_laws
+from native.List use elements, get_elem?-eq-get_or, get_or, lengths
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, with_elements, elements, lengths, bit_and_two_pow_sub_one, bit_laws)
+
+pub apply_filter_blend_raw_base-loop-i-preserved {𝓁} : apply_filter_blend_raw_base-loop-i-preserved-goal {𝓁}
+apply_filter_blend_raw_base-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let prev_at_i : get_or known.loop-i.prev known.loop-i.i 0 ≡ get_or known.args.prev.old known.loop-i.i 0 = inv.6 known.loop-i.i omega in
+    let p_eq : known.element-prev.value ≡ get_or known.args.prev.old known.loop-i.i 0 =
+        grind (with_elements, known.element-prev.is, prev_at_i) in
+    let c_eq : known.element-ppu.value ≡ get_or known.args.ppu.now known.loop-i.i 0 =
+        grind (with_elements, known.element-ppu.is) in
+    ( omega
+    , grind (lengths, inv.1)
+    , grind (lengths, inv.2)
+    , λ k hk.
+        let cases : (k < known.loop-i.i) ⊎ (k ≡ known.loop-i.i) = omega in
+        elim cases
+        [ inl lt ↦ grind (elements, inv.3 k lt, inv.1)
+        | inr eq ↦ grind (elements, inv.1, eq, p_eq, c_eq, known.rgb555_to_argb_base.ensures.value, known.rgb555_to_argb_base-2.ensures.value, known.blend_pixels_base-out.ensures.value)
+        ]
+    , λ k hk.
+        let cases : (k < known.loop-i.i) ⊎ (k ≡ known.loop-i.i) = omega in
+        elim cases
+        [ inl lt ↦ grind (elements, inv.4 k lt, inv.2)
+        | inr eq ↦ grind (elements, inv.2, eq, c_eq)
+        ]
+    , λ k hk. grind (elements, inv.5 k omega, inv.1)
+    , λ k hk. grind (elements, inv.6 k omega, inv.2)
+    )

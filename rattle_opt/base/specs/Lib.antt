@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌
+from native.List use get_or
+from Rattle.dsp_core.specs use U32_MOD
+
+-- Exact 5-bit to 8-bit expansion: ColorUtilities::Convert5BitTo8Bit
+-- (c << 3) + (c >> 2) for 0 <= c < 32
+abbrev pub conv5to8_spec : ℕ → ℕ
+conv5to8_spec c = (c * 8 % U32_MOD) + (c / 4)
+
+-- Exact RGB555 -> ARGB8888: ColorUtilities::Rgb555ToArgb(p & 0x7FFF)
+abbrev pub rgb555_to_argb_spec : ℕ → ℕ
+rgb555_to_argb_spec p =
+    let r = conv5to8_spec (bit_and p 31) in
+    let g = conv5to8_spec (bit_and (p / 32) 31) in
+    let b = conv5to8_spec (bit_and (p / 1024) 31) in
+    bit_or (bit_or (bit_or 0xFF000000 (r * 65536 % U32_MOD)) (g * 256 % U32_MOD)) b
+
+-- Exact SWAR 50/50 pixel blend: GbaDefaultVideoFilter::BlendPixels(a, b)
+-- (((a ^ b) & 0xFFFEFEFE) >> 1) + (a & b)
+abbrev pub blend_pixels_spec : ℕ → ℕ → ℕ
+blend_pixels_spec a b = (bit_and (bit_xor a b) 0xFFFEFEFE / 2) + bit_and a b
+
+-- Exact 15-bit palette lookup: _calculatedPalette[p & 0x7FFF]
+abbrev pub lut_lookup_spec : List ℕ → ℕ → ℕ
+lut_lookup_spec pal p = get_or pal (bit_and p 0x7FFF) 0
+
+-- Exact blended LUT pixel
+abbrev pub blend_lut_spec : List ℕ → ℕ → ℕ → ℕ
+blend_lut_spec pal prev_p cur_p =
+    blend_pixels_spec (lut_lookup_spec pal prev_p) (lut_lookup_spec pal cur_p)
+
+-- Exact blended raw RGB555 pixel
+abbrev pub blend_raw_spec : ℕ → ℕ → ℕ
+blend_raw_spec prev_p cur_p =
+    blend_pixels_spec (rgb555_to_argb_spec prev_p) (rgb555_to_argb_spec cur_p)

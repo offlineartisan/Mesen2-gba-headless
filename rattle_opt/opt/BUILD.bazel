@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-only
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "gba_video_opt",
+    deps = [
+        "//base:gba_video_base",
+        "@rattle//library/std",
+        "@rattle_dsp_proofs//dsp_core",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+rattle_test(
+    name = "gba_video_opt_test",
+    size = "small",
+    crate = ":gba_video_opt",
+)

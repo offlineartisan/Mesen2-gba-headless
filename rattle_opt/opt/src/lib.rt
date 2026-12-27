@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#![total]
+#![targets("x86_64-linux")]
+
+use core::simd::{u16x8, u32x8};
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use dsp_core::{load_u32x8, store_u32x8};
+use gba_video_base::{blend_pixels_base, rgb555_to_argb_base};
+
+ghost { from native.List use get_or };
+
+/// 8-lane AVX2 RGB555 -> ARGB8888 bit-expansion (`u32x8`).
+/// Zero LUT lookups; bit-exact to `ColorUtilities::Rgb555ToArgb(p & 0x7FFF)`.
+#[inline(always)]
+pub fn rgb555_to_argb_u32x8(p: u32x8) -> u32x8
+    ensures { (l : ℕ) → l < 8 → get_or result l 0 ≡ specs.rgb555_to_argb_spec (get_or p l 0) }
+{
+    let mask5 = u32x8::splat(0x1F_u32);
+    let r5 = p & mask5;
+    let g5 = (p >> u32x8::splat(5)) & mask5;
+    let b5 = (p >> u32x8::splat(10)) & mask5;
+    let r8 = (r5 << u32x8::splat(3)) | (r5 >> u32x8::splat(2));
+    let g8 = (g5 << u32x8::splat(3)) | (g5 >> u32x8::splat(2));
+    let b8 = (b5 << u32x8::splat(3)) | (b5 >> u32x8::splat(2));
+    u32x8::splat(0xFF00_0000_u32) | (r8 << u32x8::splat(16)) | (g8 << u32x8::splat(8)) | b8
+}
+
+/// 8-lane AVX2 SWAR 50/50 frame blend (`u32x8`).
+/// Bit-exact to `GbaDefaultVideoFilter::BlendPixels(a, b)`.
+#[inline(always)]
+pub fn blend_pixels_u32x8(a: u32x8, b: u32x8) -> u32x8
+    ensures { (l : ℕ) → l < 8 → get_or result l 0 ≡ specs.blend_pixels_spec (get_or a l 0) (get_or b l 0) }
+{
+    (((a ^ b) & u32x8::splat(0xFFFE_FEFE_u32)) >> u32x8::splat(1)) + (a & b)
+}
+
+#[inline(always)]
+fn load_u16x8_as_u32x8(s: &[u16], off: usize) -> u32x8
+    requires { off + 8 ≤ length s.now }
+    ensures value { (l : ℕ) → l < 8 → get_or result l 0 ≡ get_or s.now (off + l) 0 }
+{
+    u16x8::from_array(copy_chunk_at::<u16, 8>(s, off)).cast::<u32>()
+}
+
+#[inline(always)]
+fn copy_u16_8(dst: &mut [u16], src: &[u16], off: usize)
+    requires { off + 8 ≤ length dst.old }
+    requires { off + 8 ≤ length src.now }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures inside { (l : ℕ) → l < 8 → get_or dst.new (off + l) 0 ≡ get_or src.now (off + l) 0 }
+    ensures before { (k : ℕ) → k < off → get_or dst.new k 0 ≡ get_or dst.old k 0 }
+    ensures after { (k : ℕ) → off + 8 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0 }
+{
+    *chunk_at_mut::<u16, 8>(dst, off) = copy_chunk_at::<u16, 8>(src, off);
+}
+
+#[inline(always)]
+fn gather_lut_u32x8(ppu: &[u16], pal: &[u32], off: usize) -> u32x8
+    requires { off + 8 ≤ length ppu.now }
+    requires { 32768 ≤ length pal.now }
+    ensures value { (l : ℕ) → l < 8 → get_or result l 0 ≡ specs.lut_lookup_spec pal.now (get_or ppu.now (off + l) 0) }
+{
+    u32x8::from_array([
+        pal[(ppu[off] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 1] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 2] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 3] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 4] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 5] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 6] & 0x7FFF_u16) as usize],
+        pal[(ppu[off + 7] & 0x7FFF_u16) as usize],
+    ])
+}
+
+/// Optimized raw RGB555 -> ARGB8888 (BlendFrames=false, GbaAdjustColors=false).
+/// 8-wide AVX2 `u32x8` loop + scalar tail; zero 128 KB LUT lookups.
+#[inline(never)]
+pub fn apply_filter_raw_opt(ppu: &[u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length out.old }
+    ensures len { length out.new ≡ length out.old }
+    ensures body { (k : ℕ) → k < n → get_or out.new k 0 ≡ specs.rgb555_to_argb_spec (get_or ppu.now k 0) }
+    ensures tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+{
+    let mut i: usize = 0;
+    'vec: while i + 8 <= n {
+        let p = load_u16x8_as_u32x8(ppu, i);
+        store_u32x8(out, i, rgb555_to_argb_u32x8(p));
+        i += 8;
+    }
+    'rem: while i < n {
+        out[i] = rgb555_to_argb_base(ppu[i]);
+        i += 1;
+    }
+}
+
+/// Optimized raw RGB555 + frame blend (BlendFrames=true, GbaAdjustColors=false).
+/// 8-wide AVX2 direct bit-expansion + SIMD blend + fused prev update; zero LUT lookups.
+#[inline(never)]
+pub fn apply_filter_blend_raw_opt(ppu: &[u16], prev: &mut [u16], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev.old }
+    requires { n ≤ length out.old }
+    ensures out_len { length out.new ≡ length out.old }
+    ensures prev_len { length prev.new ≡ length prev.old }
+    ensures body {
+        (k : ℕ) → k < n →
+        get_or out.new k 0 ≡ specs.blend_raw_spec (get_or prev.old k 0) (get_or ppu.now k 0)
+    }
+    ensures prev_body { (k : ℕ) → k < n → get_or prev.new k 0 ≡ get_or ppu.now k 0 }
+    ensures out_tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+    ensures prev_tail { (k : ℕ) → n ≤ k → get_or prev.new k 0 ≡ get_or prev.old k 0 }
+{
+    let mut i: usize = 0;
+    'vec: while i + 8 <= n {
+        let pv = load_u16x8_as_u32x8(prev, i);
+        let cv = load_u16x8_as_u32x8(ppu, i);
+        let blended = blend_pixels_u32x8(rgb555_to_argb_u32x8(pv), rgb555_to_argb_u32x8(cv));
+        store_u32x8(out, i, blended);
+        copy_u16_8(prev, ppu, i);
+        i += 8;
+    }
+    'rem: while i < n {
+        let p = prev[i];
+        let c = ppu[i];
+        out[i] = blend_pixels_base(rgb555_to_argb_base(p), rgb555_to_argb_base(c));
+        prev[i] = c;
+        i += 1;
+    }
+}
+
+/// Optimized LUT frame conversion (BlendFrames=false, GbaAdjustColors=true or color options).
+/// 4x unrolled MLP gather + scalar tail.
+#[inline(never)]
+pub fn apply_filter_lut_opt(ppu: &[u16], pal: &[u32], out: &mut [u32], n: usize)
+    requires { n ≤ length ppu.now }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+    ensures len { length out.new ≡ length out.old }
+    ensures body { (k : ℕ) → k < n → get_or out.new k 0 ≡ specs.lut_lookup_spec pal.now (get_or ppu.now k 0) }
+    ensures tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+{
+    let mut i: usize = 0;
+    'unroll: while i + 4 <= n {
+        let v0 = pal[(ppu[i] & 0x7FFF_u16) as usize];
+        let v1 = pal[(ppu[i + 1] & 0x7FFF_u16) as usize];
+        let v2 = pal[(ppu[i + 2] & 0x7FFF_u16) as usize];
+        let v3 = pal[(ppu[i + 3] & 0x7FFF_u16) as usize];
+        out[i] = v0;
+        out[i + 1] = v1;
+        out[i + 2] = v2;
+        out[i + 3] = v3;
+        i += 4;
+    }
+    'rem: while i < n {
+        out[i] = pal[(ppu[i] & 0x7FFF_u16) as usize];
+        i += 1;
+    }
+}
+
+/// Optimized blended LUT frame conversion (DEFAULT config: BlendFrames=true, GbaAdjustColors=true).
+/// Uses cached `prev_argb` to cut 128 KB LUT gathers in half, blends 8 pixels/iter via AVX2 `u32x8`,
+/// updates `prev_raw` & `prev_argb` in one pass, and proves preservation of the cache invariant.
+#[inline(never)]
+pub fn apply_filter_blend_lut_cached_opt(
+    ppu: &[u16],
+    prev_raw: &mut [u16],
+    prev_argb: &mut [u32],
+    pal: &[u32],
+    out: &mut [u32],
+    n: usize,
+)
+    requires { n ≤ length ppu.now }
+    requires { n ≤ length prev_raw.old }
+    requires { n ≤ length prev_argb.old }
+    requires { 32768 ≤ length pal.now }
+    requires { n ≤ length out.old }
+    requires cache_inv {
+        (k : ℕ) → k < n → get_or prev_argb.old k 0 ≡ specs.lut_lookup_spec pal.now (get_or prev_raw.old k 0)
+    }
+    ensures out_len { length out.new ≡ length out.old }
+    ensures prev_raw_len { length prev_raw.new ≡ length prev_raw.old }
+    ensures prev_argb_len { length prev_argb.new ≡ length prev_argb.old }
+    ensures body {
+        (k : ℕ) → k < n →
+        get_or out.new k 0 ≡ specs.blend_lut_spec pal.now (get_or prev_raw.old k 0) (get_or ppu.now k 0)
+    }
+    ensures prev_raw_body { (k : ℕ) → k < n → get_or prev_raw.new k 0 ≡ get_or ppu.now k 0 }
+    ensures cache_preserved {
+        (k : ℕ) → k < n → get_or prev_argb.new k 0 ≡ specs.lut_lookup_spec pal.now (get_or prev_raw.new k 0)
+    }
+    ensures out_tail { (k : ℕ) → n ≤ k → get_or out.new k 0 ≡ get_or out.old k 0 }
+    ensures prev_raw_tail { (k : ℕ) → n ≤ k → get_or prev_raw.new k 0 ≡ get_or prev_raw.old k 0 }
+    ensures prev_argb_tail { (k : ℕ) → n ≤ k → get_or prev_argb.new k 0 ≡ get_or prev_argb.old k 0 }
+{
+    let mut i: usize = 0;
+    'vec: while i + 8 <= n {
+        let prev_v = load_u32x8(prev_argb, i);
+        let cur_v = gather_lut_u32x8(ppu, pal, i);
+        let blended = blend_pixels_u32x8(prev_v, cur_v);
+        store_u32x8(out, i, blended);
+        store_u32x8(prev_argb, i, cur_v);
+        copy_u16_8(prev_raw, ppu, i);
+        i += 8;
+    }
+    'rem: while i < n {
+        let c = ppu[i];
+        let cur_argb = pal[(c & 0x7FFF_u16) as usize];
+        out[i] = blend_pixels_base(prev_argb[i], cur_argb);
+        prev_argb[i] = cur_argb;
+        prev_raw[i] = c;
+        i += 1;
+    }
+}
+
+#[test]
+fn test_opt_kernels() {
+    let ppu: [u16; 10] = [0x0000, 0x001F, 0x03E0, 0x7C00, 0x7FFF, 0x8000, 0xFFFF, 0x1234, 0x5678, 0x2468];
+    let mut out_opt: [u32; 10] = [0; 10];
+    let mut out_base: [u32; 10] = [0; 10];
+    apply_filter_raw_opt(&ppu, &mut out_opt, 10);
+    gba_video_base::apply_filter_raw_base(&ppu, &mut out_base, 10);
+    assert_eq!(out_opt[0], out_base[0]);
+    assert_eq!(out_opt[1], out_base[1]);
+    assert_eq!(out_opt[4], out_base[4]);
+    assert_eq!(out_opt[7], out_base[7]);
+    assert_eq!(out_opt[8], out_base[8]);
+    assert_eq!(out_opt[9], out_base[9]);
+
+    let mut prev_opt: [u16; 10] = [0x7FFF, 0x0000, 0x001F, 0x03E0, 0x7C00, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555];
+    let mut prev_base: [u16; 10] = [0x7FFF, 0x0000, 0x001F, 0x03E0, 0x7C00, 0x1111, 0x2222, 0x3333, 0x4444, 0x5555];
+    apply_filter_blend_raw_opt(&ppu, &mut prev_opt, &mut out_opt, 10);
+    gba_video_base::apply_filter_blend_raw_base(&ppu, &mut prev_base, &mut out_base, 10);
+    assert_eq!(out_opt[0], out_base[0]);
+    assert_eq!(out_opt[5], out_base[5]);
+    assert_eq!(out_opt[8], out_base[8]);
+    assert_eq!(out_opt[9], out_base[9]);
+    assert_eq!(prev_opt[0], prev_base[0]);
+    assert_eq!(prev_opt[9], prev_base[9]);
+}

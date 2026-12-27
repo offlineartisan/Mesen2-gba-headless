@@ -1,0 +1,5 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+pub from Rattle.gba_video_base.specs use
+    blend_lut_spec, blend_pixels_spec, blend_raw_spec, conv5to8_spec, lut_lookup_spec,
+    rgb555_to_argb_spec
+pub from Rattle.dsp_core.specs use U32_MOD
